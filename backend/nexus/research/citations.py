@@ -130,7 +130,7 @@ def family_name(author: str) -> str:
     return parts[-1] if parts else ""
 
 
-def _title_match(local: str, meta: dict) -> str:
+def _title_match(local: str, meta: dict, local_authors: list[str] | None = None) -> str:
     from difflib import SequenceMatcher
 
     loc = _norm(local)
@@ -140,6 +140,15 @@ def _title_match(local: str, meta: dict) -> str:
     if ":" in (meta.get("title") or ""):
         # Titolo breve (senza sottotitolo) della stessa opera.
         cands.append(_norm(meta["title"].split(":", 1)[0]))
+    # Capitoli di volumi: alcuni editori registrano il titolo con «(Autore) pagina» in coda,
+    # es. «Notes on the Marshall Plan in Lombardy (Paolo Tedeschi) 59». Si toglie solo se tra
+    # parentesi c'è un cognome degli autori del registro o della scheda.
+    tail = re.match(r"^(.*\S)\s*\(([^()]+)\)\s*\d*\s*$", meta.get("title") or "")
+    if tail:
+        names = {w for f in (meta.get("families") or []) for w in _norm(f).split()}
+        names |= {w for a in (local_authors or []) for w in family_name(a).split()}
+        if names & set(_norm(tail.group(2)).split()):
+            cands.append(_norm(tail.group(1)))
     if loc in cands:
         return "match"
     best = max(SequenceMatcher(None, loc, c).ratio() for c in cands)
@@ -162,7 +171,7 @@ def compare_metadata(src, meta: dict) -> dict:
     if not meta.get("title"):
         put("title", "missing_registry", src.title, "")
     else:
-        put("title", _title_match(src.title, meta), src.title, meta["title"])
+        put("title", _title_match(src.title, meta, src.authors), src.title, meta["title"])
 
     local_auth = [a for a in (src.authors or []) if _norm(a) not in ("et al", "aa vv", "")]
     reg_fam = [_norm(f) for f in meta.get("families") or []]

@@ -153,3 +153,17 @@ def test_delete_source_requires_confirmation(client):
     s = client.post("/api/sources", json={"title": "x"}).json()
     assert client.delete(f"/api/sources/{s['id']}").status_code == 409
     assert client.delete(f"/api/sources/{s['id']}?confirm=true").status_code == 204
+
+
+def test_chapter_title_with_author_and_page_in_registry_matches():
+    """Crossref registra alcuni capitoli con «(Autore) pagina» in coda al titolo: non è una discordanza."""
+    from nexus.research.citations import _title_match
+
+    meta = {"title": "Notes on the Marshall Plan in Lombardy. Technological Innovation and Vocational Training (Paolo Tedeschi) 59",
+            "families": ["Tedeschi"]}
+    assert _title_match("Notes on the Marshall Plan in Lombardy. Technological Innovation and Vocational Training", meta) == "match"
+    meta2 = {"title": "The Marshall Plan in Italy Industrial Renewal and Material Reconstruction (Francesca Fauri) 39", "families": []}
+    assert _title_match("The Marshall Plan in Italy: Industrial Renewal and Material Reconstruction", meta2, ["Francesca Fauri"]) == "match"
+    # Una parentesi che non contiene un autore non viene tolta: un titolo diverso resta discordante.
+    meta3 = {"title": "Banking crises (1929-1933) 12", "families": ["Rossi"]}
+    assert _title_match("Banking crises", meta3) == "mismatch"
