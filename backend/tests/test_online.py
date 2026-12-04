@@ -130,3 +130,31 @@ def test_revocation_expires_with_token():
     jwt = "h." + base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=") + ".s"
     assert 100 < supabase_auth._token_ttl(jwt) <= 120
     assert supabase_auth._token_ttl("non-un-jwt") == 3600
+
+
+def test_assistant_token_lasts_and_can_be_revoked(online):
+    """Token per l'assistente: creato con l'account del sito, vale 30 giorni come quell'utente, revocabile."""
+    assert online.get("/api/auth/assistant-token", headers=as_("tok-anna")).json() == {"active": False}
+    r = online.post("/api/auth/assistant-token", headers=as_("tok-anna"))
+    assert r.status_code == 200
+    tok = r.json()["token"]
+    assert tok.startswith("nxa_") and "expires_at" in r.json()
+    me = online.get("/api/me", headers=as_(tok)).json()
+    assert me["email"] == "anna@example.org"
+    p = online.post("/api/projects", json={"title": "Fatto dall'assistente"}, headers=as_(tok))
+    assert p.status_code == 201
+    assert [x["title"] for x in online.get("/api/projects", headers=as_("tok-anna")).json()] == ["Fatto dall'assistente"]
+    st = online.get("/api/auth/assistant-token", headers=as_("tok-anna")).json()
+    assert st["active"] is True
+    # Il token non può crearne un altro e non vale per un altro utente.
+    assert online.post("/api/auth/assistant-token", headers=as_(tok)).status_code == 403
+    # Un nuovo token sostituisce il vecchio.
+    tok2 = online.post("/api/auth/assistant-token", headers=as_("tok-anna")).json()["token"]
+    assert online.get("/api/me", headers=as_(tok)).status_code == 401
+    assert online.get("/api/me", headers=as_(tok2)).status_code == 200
+    # Revoca.
+    assert online.delete("/api/auth/assistant-token", headers=as_("tok-anna")).status_code == 204
+    assert online.get("/api/me", headers=as_(tok2)).status_code == 401
+    assert online.get("/api/auth/assistant-token", headers=as_("tok-anna")).json() == {"active": False}
+    # Un token inventato con il prefisso giusto non entra.
+    assert online.get("/api/me", headers=as_("nxa_inventato")).status_code == 401

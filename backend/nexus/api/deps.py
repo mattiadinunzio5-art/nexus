@@ -50,6 +50,11 @@ def get_current_user(request: Request, db: Annotated[Session, Depends(get_db)]) 
         token = request_token(request)
         if not token:
             raise auth.AuthError("Accesso richiesto.")
+        if token.startswith(auth.ASSISTANT_PREFIX):
+            # Token per l'assistente: creato dall'utente in Account, dura 30 giorni, revocabile.
+            user, session = auth.user_from_token(db, token)
+            request.state.session_id = session.id
+            return user
         user = supabase_auth.user_for(db, settings, supabase_auth.verify_token(settings, token))
         request.state.session_id = None
         return user
