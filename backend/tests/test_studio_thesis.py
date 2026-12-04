@@ -111,3 +111,22 @@ def test_author_date_bibliography_is_alphabetical(client):
     assert "Uno (Tarnoff 2018, p. 2) e due (Milward 1984)." in text
     assert text.index("Milward, Alan S. (1984)") < text.index("Tarnoff, Curt. (2018)")
     assert client.patch(f"/api/reports/{rep['id']}", json={"citation_style": "bad"}).status_code == 422
+
+
+def test_adjacent_footnotes_are_separated_by_a_comma(client):
+    """Due note nello stesso punto: «1,2» e non «12» (PDF, DOCX e LaTeX)."""
+    a = _src(client)
+    b = client.post("/api/sources", json={"title": "The Reconstruction of Western Europe", "authors": ["Milward, Alan S."], "year": 1984}).json()
+    rep = client.post("/api/reports", json={"title": "R", "citation_style": "footnotes"}).json()
+    sec = rep["sections"][0]
+    client.put(f"/api/reports/{rep['id']}/sections/{sec['id']}", json={"body": f"Fonti concordi [@{a['id']}, p. 2][@{b['id']}, p. 7]."})
+    import fitz
+    pdf = fitz.open(stream=client.get(f"/api/reports/{rep['id']}/export/pdf").content, filetype="pdf")
+    text = "".join(page.get_text() for page in pdf)
+    assert "concordi1,2" in text.replace(" ", "")
+    import docx
+    d = docx.Document(io.BytesIO(client.get(f"/api/reports/{rep['id']}/export/docx").content))
+    para = next(p for p in d.paragraphs if "Fonti concordi" in p.text)
+    assert "," in para.text and para._p.xml.count("footnoteReference") == 2
+    z = zipfile.ZipFile(io.BytesIO(client.get(f"/api/reports/{rep['id']}/export/latex").content))
+    assert r"}\textsuperscript{,}\footnote{" in z.read("main.tex").decode()
