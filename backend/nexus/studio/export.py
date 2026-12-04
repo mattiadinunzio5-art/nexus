@@ -171,7 +171,16 @@ def to_pdf(v: ReportView) -> bytes:
         return p
 
     def para(p: str) -> str:
-        return "".join(_esc(x) if isinstance(x, str) else f"<super>{x}</super>" for x in split_notes(p)).replace("\n", "<br/>")
+        parts = split_notes(p)
+        out = []
+        for i, x in enumerate(parts):
+            if isinstance(x, str):
+                out.append(_esc(x))
+            else:
+                # Note consecutive separate da una virgola: «44,45», non «4445».
+                sep = "," if i and isinstance(parts[i - 1], int) else ""
+                out.append(f"<super>{sep}{x}</super>")
+        return "".join(out).replace("\n", "<br/>")
 
     story: list = []
     if v.thesis:
@@ -328,8 +337,11 @@ def _docx_para(d, text: str, style: str | None = None):
     from docx.oxml import parse_xml
 
     p = d.add_paragraph(style=style)
-    for x in split_notes(text):
+    parts = split_notes(text)
+    for i, x in enumerate(parts):
         if isinstance(x, int):
+            if i and isinstance(parts[i - 1], int):
+                p.add_run(",").font.superscript = True
             p._p.append(parse_xml(f'<w:r xmlns:w="{_W}"><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{x}"/></w:r>'))
         else:
             p.add_run(x)
@@ -535,7 +547,10 @@ def to_latex_zip(v: ReportView, bibtex: str) -> bytes:
     from .bibtex import latex_escape as e
 
     def tex(p: str) -> str:
-        return "".join(e(x) if isinstance(x, str) else rf"\footnote{{{e(v.footnotes[x - 1])}}}" for x in split_notes(p))
+        parts = split_notes(p)
+        return "".join(e(x) if isinstance(x, str)
+                       else (r"\textsuperscript{,}" if i and isinstance(parts[i - 1], int) else "") + rf"\footnote{{{e(v.footnotes[x - 1])}}}"
+                       for i, x in enumerate(parts))
 
     cls = "report" if v.thesis else "article"
     sec = "chapter" if v.thesis else "section"
