@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -146,4 +146,49 @@ def change_password(db: Session, user: User, current: str, new: str, keep_sessio
         if s.id != keep_session_id:
             db.delete(s)
     activity.record(db, user=user, actor="user", action="auth.password", entity_type="user", entity_id=user.id, summary="Password modificata")
+    db.commit()
+
+
+# --- Token per l'assistente --------------------------------------------------------------------
+# Un token personale, lungo e revocabile, per far lavorare un assistente (es. Claude) sul proprio
+# account anche nella versione online, dove il token di Supabase scade dopo circa un'ora.
+ASSISTANT_PREFIX = "nxa_"
+ASSISTANT_AGENT = "Token per l'assistente"
+ASSISTANT_DAYS = 30
+
+
+def _assistant_sessions(db: Session, user: User) -> list[AuthSession]:
+    return list(db.scalars(select(AuthSession).where(AuthSession.user_id == user.id, AuthSession.user_agent == ASSISTANT_AGENT)))
+
+
+def assistant_token_status(db: Session, user: User) -> dict:
+    now = utcnow()
+    for s in _assistant_sessions(db, user):
+        expires = s.expires_at if s.expires_at.tzinfo else s.expires_at.replace(tzinfo=now.tzinfo)
+        if expires > now:
+            return {"active": True, "created_at": s.created_at.isoformat(), "expires_at": expires.isoformat(),
+                    "last_seen_at": s.last_seen_at.isoformat() if s.last_seen_at else None}
+    return {"active": False}
+
+
+def create_assistant_token(db: Session, user: User) -> tuple[str, datetime]:
+    """Crea un nuovo token (quello vecchio smette di funzionare). Il token si mostra una sola volta."""
+    for s in _assistant_sessions(db, user):
+        db.delete(s)
+    token = ASSISTANT_PREFIX + secrets.token_urlsafe(32)
+    expires = utcnow() + timedelta(days=ASSISTANT_DAYS)
+    db.add(AuthSession(user_id=user.id, token_hash=_hash(token), expires_at=expires, user_agent=ASSISTANT_AGENT, ip=""))
+    activity.record(db, user=user, actor="user", action="auth.assistant_token", entity_type="user", entity_id=user.id,
+                    summary=f"Creato un token per l'assistente (valido {ASSISTANT_DAYS} giorni)")
+    db.commit()
+    return token, expires
+
+
+def revoke_assistant_token(db: Session, user: User) -> None:
+    found = _assistant_sessions(db, user)
+    for s in found:
+        db.delete(s)
+    if found:
+        activity.record(db, user=user, actor="user", action="auth.assistant_token_revoked", entity_type="user", entity_id=user.id,
+                        summary="Revocato il token per l'assistente")
     db.commit()

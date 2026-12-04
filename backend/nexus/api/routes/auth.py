@@ -114,6 +114,24 @@ def sessions(request: Request, db: DB, user: CurrentUser) -> list[dict]:
              "user_agent": s.user_agent, "ip": s.ip, "current": s.id == current} for s in svc.list_sessions(db, user)]
 
 
+@router.get("/auth/assistant-token", summary="Stato del token per l'assistente")
+def assistant_token_status(db: DB, user: CurrentUser) -> dict:
+    return svc.assistant_token_status(db, user)
+
+
+@router.post("/auth/assistant-token", summary="Crea un token per l'assistente (sostituisce quello precedente)")
+def assistant_token_create(request: Request, db: DB, user: CurrentUser) -> dict:
+    if (request_token(request) or "").startswith(svc.ASSISTANT_PREFIX):
+        raise svc.ForbiddenError("Il token per l'assistente non può crearne un altro: crealo dalla pagina Account.")
+    token, expires = svc.create_assistant_token(db, user)
+    return {"token": token, "expires_at": expires.isoformat()}
+
+
+@router.delete("/auth/assistant-token", status_code=status.HTTP_204_NO_CONTENT, summary="Revoca il token per l'assistente")
+def assistant_token_revoke(db: DB, user: CurrentUser) -> None:
+    svc.revoke_assistant_token(db, user)
+
+
 @router.delete("/auth/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 def revoke(session_id: int, db: DB, user: CurrentUser) -> None:
     svc.revoke_session(db, user, session_id)

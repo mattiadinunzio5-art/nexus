@@ -1,6 +1,14 @@
 /** Testi rimasti in italiano dopo le Fasi 1–3 (frammenti accanto a valori, suggerimenti, voci di menu). Vedi en.ts. */
 export const EN_RITOCCHI: Record<string, string> = {
   'Biblioteca': 'Library', 'del': 'on',
+  // Token per l'assistente (Account)
+  "Token per l'assistente": 'Assistant token',
+  'Permette a un assistente (per esempio Claude) di lavorare sul tuo account. Vale 30 giorni, si può revocare in ogni momento e un nuovo token sostituisce il precedente. Non condividerlo con nessun altro.':
+    'Lets an assistant (for example Claude) work on your account. It lasts 30 days, can be revoked at any time, and a new token replaces the previous one. Do not share it with anyone else.',
+  'Attivo': 'Active', 'scade il': 'expires on', '· ultimo uso': '· last used', 'Nessun token attivo.': 'No active token.',
+  'Copialo ora: non verrà più mostrato.': 'Copy it now: it will not be shown again.', 'Copia': 'Copy', 'Copiato': 'Copied',
+  'Crea un nuovo token': 'Create a new token', 'Crea': 'Create', 'Revoca': 'Revoke',
+  "Il token per l'assistente non può crearne un altro: crealo dalla pagina Account.": 'The assistant token cannot create another one: create it from the Account page.',
   // Bibliografia: esito accanto alla fonte
   "Fatto: fonte segnata come controllata sull'originale.": 'Done: source marked as checked against the original.',
   "Controllo su Crossref fatto: l'esito è nella fonte.": 'Crossref check done: the result is shown on the source.',

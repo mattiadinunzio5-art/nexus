@@ -1,5 +1,7 @@
 # NEXUS backend — dipendenze runtime (tutte open-source, nessun servizio a pagamento)
 fastapi==0.162.0
+# 1.46 cambia la firma di get_logger e fa fallire ogni richiesta con fastapi 0.162: tenere 1.44 finché fastapi non si adegua.
+opentelemetry-api==1.44.0
 uvicorn[standard]==0.54.0
 pydantic==2.14.2
 pydantic-settings==2.16.2

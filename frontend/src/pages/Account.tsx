@@ -55,6 +55,7 @@ export function AccountPage() {
           )}
           {plans.data && <p className="mt-3 text-xs text-steel-500">{plans.data.note}</p>}
         </Card>
+        {mode !== 'local' && <AssistantToken />}
         {mode === 'supabase' && (
           <Card title="Password e account">
             <p className="text-sm text-steel-300">Il tuo account è lo stesso del sito NEXUS: password e recupero si gestiscono lì.</p>
@@ -85,6 +86,38 @@ export function AccountPage() {
         )}
       </div>
     </>
+  );
+}
+
+/** Token per l'assistente: accesso di 30 giorni, revocabile, mostrato una sola volta. */
+function AssistantToken() {
+  const st = useAsync(() => api.assistantToken(), []);
+  const [token, setToken] = useState<string>();
+  const [err, setErr] = useState<string>();
+  const [copied, setCopied] = useState(false);
+  const run = async (fn: () => Promise<void>) => { setErr(undefined); try { await fn(); await st.reload(); } catch (e) { setErr(errorText(e)); } };
+  return (
+    <Card title="Token per l'assistente">
+      <p className="mb-3 text-sm text-steel-300">
+        Permette a un assistente (per esempio Claude) di lavorare sul tuo account. Vale 30 giorni, si può revocare in ogni momento
+        e un nuovo token sostituisce il precedente. Non condividerlo con nessun altro.
+      </p>
+      {st.data?.active
+        ? <p className="mb-3 text-sm text-paper"><Badge tone="ok">Attivo</Badge> scade il {formatDateTime(st.data.expires_at!)}{st.data.last_seen_at ? ` · ultimo uso ${formatDateTime(st.data.last_seen_at)}` : ''}</p>
+        : st.data && <p className="mb-3 text-sm text-steel-400">Nessun token attivo.</p>}
+      {token && (
+        <div className="mb-3 space-y-2" data-testid="assistant-token">
+          <p className="text-sm text-gold-300">Copialo ora: non verrà più mostrato.</p>
+          <Input readOnly aria-label="Token per l'assistente" value={token} onFocus={(e) => e.currentTarget.select()} />
+          <Button className="text-xs" onClick={async () => { try { await navigator.clipboard.writeText(token); setCopied(true); } catch { setCopied(false); } }}>{copied ? 'Copiato' : 'Copia'}</Button>
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button variant="primary" onClick={() => run(async () => { const r = await api.createAssistantToken(); setCopied(false); setToken(r.token); })}>{st.data?.active ? 'Crea un nuovo token' : 'Crea'}</Button>
+        {st.data?.active && <Button variant="ghost" className="hover:text-bad" onClick={() => run(async () => { await api.revokeAssistantToken(); setToken(undefined); })}>Revoca</Button>}
+      </div>
+      {err && <p role="alert" className="mt-2 text-sm text-bad">{err}</p>}
+    </Card>
   );
 }
 
