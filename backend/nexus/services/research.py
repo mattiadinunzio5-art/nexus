@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -89,6 +91,50 @@ def retrieve(
     return passages, engine
 
 
+_TABLE_REF = re.compile(r"\b(Table|Tabella|Tab\.|Figure|Figura|Fig\.|Tableau|Tabelle|Abbildung)\s+(\d{1,3}[A-Za-z]?)\b")
+
+
+def expand_tables(db: Session, user: User, passages: list[Passage], max_extra: int = 3) -> list[Passage]:
+    """Aggiunge i passaggi con le tabelle (o figure) citate dai passaggi trovati.
+
+    Un testo come «Table 2 lists recipient nations…» rimanda ai dati di una tabella che di solito sta in un altro
+    passaggio, povero di parole della domanda e quindi escluso dalla ricerca. Qui si cerca, nello stesso documento,
+    il passaggio con la didascalia («Table 2.») e lo si aggiunge in coda, con punteggio più basso.
+    """
+    from ..core import library
+
+    if not passages:
+        return passages
+    owners = library.visible_owner_ids(db, user)
+    have = {p.chunk_id for p in passages}
+    wanted: list[tuple[int, str]] = []
+    for p in passages:
+        for m in _TABLE_REF.finditer(p.text or ""):
+            key = (p.document_id, f"{m.group(1)} {m.group(2)}.")
+            if key not in wanted:
+                wanted.append(key)
+    extra: list[Passage] = []
+    low = min((p.score for p in passages), default=0.0)
+    for doc_id, caption in wanted:
+        if len(extra) >= max_extra:
+            break
+        row = db.execute(
+            select(DocumentChunk, Document, Source)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .outerjoin(Source, Source.id == Document.source_id)
+            .where(DocumentChunk.document_id == doc_id, DocumentChunk.owner_id.in_(owners), DocumentChunk.text.contains(caption))
+            .order_by(DocumentChunk.ordinal)
+            .limit(1)
+        ).first()
+        if row is None or row[0].id in have:
+            continue
+        c, d, s = row
+        have.add(c.id)
+        label = format_citation(s) if s else f"{d.title}" + (f" — {d.author}" if d.author else "") + " [documento senza scheda bibliografica]"
+        extra.append(Passage(c.id, d.id, d.title, c.page, c.locator, c.text, round(low * 0.9, 4), c.injection_flag, label))
+    return passages + extra
+
+
 def to_hit(q: str, p: Passage, top: float | None = None) -> RetrievalHit:
     found, missing = concept_hits(q, p.text)
     sup, best = sentence_support(q, p.text)
@@ -142,8 +188,10 @@ def ask(db: Session, user: User, settings: Settings, question: str, document_ids
         # La domanda tradotta dall'AI si aggiunge alla ricerca: trova i passaggi scritti nell'altra lingua.
         extra = assist.translate_query(client, question)
         passages, _ = retrieve(db, user, settings, " ".join([question, *extra]), "hybrid", limit, document_ids)
+        passages = expand_tables(db, user, passages)
         return _ask_ai(db, user, settings, question, passages, translations=extra)
     passages, _ = retrieve(db, user, settings, question, "hybrid", limit, document_ids)
+    passages = expand_tables(db, user, passages)
     claims = [Claim(**c) for c in extract_claims(question, passages)]
     return AskOut(
         question=question,

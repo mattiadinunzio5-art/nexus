@@ -37,3 +37,15 @@ def test_scattered_terms_are_not_support(client):
 def test_no_documents_is_declared(client):
     r = client.post("/api/research/ask", json={"question": "inflazione in Germania nel 1923"}).json()
     assert r["answer_status"] == "unsupported" and r["claims"][0]["type"] == "missing"
+
+
+def test_table_referenced_by_a_passage_is_added(client):
+    """«Table 2 lists…» rimanda ai dati di una tabella in un'altra pagina: Ask the Archive aggiunge quella pagina."""
+    pages = ["Table 2 lists recipient nations of Marshall Plan aid. The top recipients were the United Kingdom, France and Italy.",
+             "Unrelated chapter about administrative agencies and their staff in Paris.",
+             "Table 2. European Recovery Program Recipients (current $ millions) Austria 677.8 Belgium 559.3 Italy 1,508.8 TOTAL 13,325.8"]
+    _upload(client, "crs.pdf", make_pdf(pages), "CRS R45079")
+    r = client.post("/api/research/ask", json={"question": "Marshall Plan aid recipients Italy", "limit": 1}).json()
+    texts = [p["text"] for p in r["passages"]]
+    assert any("1,508.8" in t for t in texts)
+    assert texts[0].startswith("Table 2 lists")  # la tabella si aggiunge in coda, non sostituisce il passaggio trovato
