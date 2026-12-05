@@ -41,7 +41,9 @@ def test_no_documents_is_declared(client):
 
 def test_table_referenced_by_a_passage_is_added(client):
     """«Table 2 lists…» rimanda ai dati di una tabella in un'altra pagina: Ask the Archive aggiunge quella pagina."""
-    pages = ["Table 2 lists recipient nations of Marshall Plan aid. The top recipients were the United Kingdom, France and Italy.",
+    pages = ["List of tables. Table 1. Funds by period 7 Table 2. European Recovery Program Recipients 9",
+             "Unrelated introduction about the speech at Harvard and the European situation in 1947.",
+             "Table 2 lists recipient nations of Marshall Plan aid. The top recipients were the United Kingdom, France and Italy.",
              "Unrelated chapter about administrative agencies and their staff in Paris.",
              "Table 2. European Recovery Program Recipients (current $ millions) Austria 677.8 Belgium 559.3 Italy 1,508.8 TOTAL 13,325.8"]
     _upload(client, "crs.pdf", make_pdf(pages), "CRS R45079")

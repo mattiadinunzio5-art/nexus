@@ -107,28 +107,31 @@ def expand_tables(db: Session, user: User, passages: list[Passage], max_extra: i
         return passages
     owners = library.visible_owner_ids(db, user)
     have = {p.chunk_id for p in passages}
-    wanted: list[tuple[int, str]] = []
+    ordinals = dict(db.execute(select(DocumentChunk.id, DocumentChunk.ordinal).where(DocumentChunk.id.in_(list(have)))).all())
+    wanted: list[tuple[int, str, int]] = []
     for p in passages:
         for m in _TABLE_REF.finditer(p.text or ""):
-            key = (p.document_id, f"{m.group(1)} {m.group(2)}.")
-            if key not in wanted:
+            key = (p.document_id, f"{m.group(1)} {m.group(2)}.", ordinals.get(p.chunk_id, 0))
+            if key[:2] not in [w[:2] for w in wanted]:
                 wanted.append(key)
     extra: list[Passage] = []
     low = min((p.score for p in passages), default=0.0)
-    for doc_id, caption in wanted:
+    for doc_id, caption, near in wanted:
         if len(extra) >= max_extra:
             break
-        row = db.execute(
+        rows = db.execute(
             select(DocumentChunk, Document, Source)
             .join(Document, Document.id == DocumentChunk.document_id)
             .outerjoin(Source, Source.id == Document.source_id)
             .where(DocumentChunk.document_id == doc_id, DocumentChunk.owner_id.in_(owners), DocumentChunk.text.contains(caption))
-            .order_by(DocumentChunk.ordinal)
-            .limit(1)
-        ).first()
-        if row is None or row[0].id in have:
+            .limit(20)
+        ).all()
+        # La didascalia compare anche nell'elenco delle tabelle a inizio documento: si sceglie quella più vicina
+        # al passaggio che la cita (a parità, quella che viene dopo).
+        rows = [r for r in rows if r[0].id not in have]
+        if not rows:
             continue
-        c, d, s = row
+        c, d, s = min(rows, key=lambda r: (abs(r[0].ordinal - near), r[0].ordinal < near))
         have.add(c.id)
         label = format_citation(s) if s else f"{d.title}" + (f" — {d.author}" if d.author else "") + " [documento senza scheda bibliografica]"
         extra.append(Passage(c.id, d.id, d.title, c.page, c.locator, c.text, round(low * 0.9, 4), c.injection_flag, label))
