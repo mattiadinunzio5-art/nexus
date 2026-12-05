@@ -678,15 +678,14 @@
    "copertina_ms": 21856
   },
   {
-   "id": "U-LANTERNS-tiktok",
-   "codice": "U-LANTERNS",
+   "id": "N-TM1929-tiktok",
+   "codice": "N-TM1929",
    "data": "2026-12-21",
    "ora": "19:00",
-   "media": "U-LANTERNS.mp4",
-   "titolo": "China, one lantern at a time",
-   "didascalia": "A sky full of lanterns 🏮🇨🇳 China's output per person: $799 (1950), $1,930 (1980), $4,730 (2000), $19,238 (2022) — 24× (Maddison Project, 2011 dollars). Explore it in NEXUS — link in bio. #china #economy #growth #asia #history #economichistory #gdp #data",
-   "esperimento_orario": true,
-   "copertina_ms": 17675
+   "media": "N-tm1929.mp4",
+   "titolo": "What did people think in 1929?",
+   "didascalia": "What did people think was happening in October 1929? 📉 In NEXUS's Time Machine, the Wall Street Crash as it looked at the time: many saw “a correction of an overvalued market”. Switch on hindsight and Galbraith (1955) and Kindleberger (1973) appear. Which would you have believed? Try the Time Machine — link in bio. #history #stockmarket #1929 #economics #greatdepression",
+   "copertina_ms": 2500
   },
   {
    "id": "U-MINES-tiktok",
@@ -700,15 +699,14 @@
    "copertina_ms": 20000
   },
   {
-   "id": "U-CRICKET-tiktok",
-   "codice": "U-CRICKET",
+   "id": "N-DOW1932-tiktok",
+   "codice": "N-DOW1932",
    "data": "2026-12-22",
    "ora": "20:00",
-   "media": "U-CRICKET.mp4",
-   "titolo": "India's scoreboard",
-   "didascalia": "India's scoreboard 🏏🇮🇳 Output per person: $987 (1950), $2,087 (1990), $4,526 (2010), $7,766 (2022) — almost 8× (Maddison Project, 2011 dollars). Explore any country's long run in NEXUS — link in bio. #india #cricket #economy #growth #asia #history #gdp #data",
-   "esperimento_orario": true,
-   "copertina_ms": 15115
+   "media": "N-dow1932.mp4",
+   "titolo": "−87%: the Dow Jones 1929–1932",
+   "didascalia": "−87%: the Dow Jones from September 1929 (362) to June 1932 (47), monthly averages. In April 1930 it bounced to 285 — it looked like a recovery. Unemployment went from under 1% to over 25%. Would you have bought in April 1930? 👇 Data: NBER via FRED, in NEXUS — link in bio. #stockmarket #dowjones #1929 #history #investing",
+   "copertina_ms": 2200
   },
   {
    "id": "U-TERRACE-tiktok",
@@ -929,6 +927,26 @@
    "didascalia": "Ricordi la lira? 🇮🇹💶 On 1 January 1999 the rate was fixed at 1,936.27 lire per euro; notes and coins arrived on 1 January 2002; by 2023, 20 countries used the euro (ECB). Every exchange rate with sources in NEXUS — link in bio. #lira #euro #italia #italy #europe #money #history #economia",
    "esperimento_orario": true,
    "copertina_ms": 20512
+  },
+  {
+   "id": "U-LANTERNS-tiktok",
+   "codice": "U-LANTERNS",
+   "data": "2027-01-02",
+   "ora": "13:00",
+   "media": "U-LANTERNS.mp4",
+   "titolo": "China, one lantern at a time",
+   "didascalia": "A sky full of lanterns 🏮🇨🇳 China's output per person: $799 (1950), $1,930 (1980), $4,730 (2000), $19,238 (2022) — 24× (Maddison Project, 2011 dollars). Explore it in NEXUS — link in bio. #china #economy #growth #asia #history #economichistory #gdp #data",
+   "copertina_ms": 17675
+  },
+  {
+   "id": "U-CRICKET-tiktok",
+   "codice": "U-CRICKET",
+   "data": "2027-01-03",
+   "ora": "13:00",
+   "media": "U-CRICKET.mp4",
+   "titolo": "India's scoreboard",
+   "didascalia": "India's scoreboard 🏏🇮🇳 Output per person: $987 (1950), $2,087 (1990), $4,526 (2010), $7,766 (2022) — almost 8× (Maddison Project, 2011 dollars). Explore any country's long run in NEXUS — link in bio. #india #cricket #economy #growth #asia #history #gdp #data",
+   "copertina_ms": 15115
   }
  ]
 }

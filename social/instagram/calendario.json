@@ -1133,18 +1133,18 @@
    "copertina_ms": 17269
   },
   {
-   "id": "U-SIGNAL-reel",
-   "codice": "U-SIGNAL",
+   "id": "N-TM1929-reel",
+   "codice": "N-TM1929",
    "tipo": "reel",
    "data": "2026-12-21",
    "ora": "19:00",
-   "titolo": "Italy, signal bars",
+   "titolo": "What did people think in 1929?",
    "media": [
-    "reels/U-SIGNAL.mp4"
+    "reels/N-tm1929.mp4"
    ],
-   "didascalia": "Italia, tacche piene 📶🇮🇹 Internet users in Italy: 0.5% (1995), 23.1% (2000), 53.7% (2010), 89.2% (2024) — World Bank, ITU data. Explore technology data in NEXUS — link in bio. #italia #italy #internet #tecnologia #digitale",
-   "copertina": "reels/covers/U-SIGNAL.jpg",
-   "copertina_ms": 14859
+   "didascalia": "What did people think was happening in October 1929? 📉 In NEXUS's Time Machine, the Wall Street Crash as it looked at the time: many saw “a correction of an overvalued market”. Switch on hindsight and Galbraith (1955) and Kindleberger (1973) appear. Which would you have believed? Try the Time Machine — link in bio. #history #stockmarket #1929 #economics #greatdepression",
+   "copertina": "reels/covers/N-tm1929.jpg",
+   "copertina_ms": 2500
   },
   {
    "id": "U-DOLLAR-reel",
@@ -1161,18 +1161,18 @@
    "copertina_ms": 19360
   },
   {
-   "id": "U-BULB-reel",
-   "codice": "U-BULB",
+   "id": "N-DOW1932-reel",
+   "codice": "N-DOW1932",
    "tipo": "reel",
    "data": "2026-12-22",
    "ora": "19:00",
-   "titolo": "The world, switching on",
+   "titolo": "−87%: the Dow Jones 1929–1932",
    "media": [
-    "reels/U-BULB.mp4"
+    "reels/N-dow1932.mp4"
    ],
-   "didascalia": "Switching the world on 💡 Share of people with electricity: 73.2% (1998), 80.7% (2005), 86.9% (2015), 91.9% (2024) — World Bank. About one person in twelve is still without it. Explore energy data in NEXUS — link in bio. #electricity #energy #development #world #humanprogress",
-   "copertina": "reels/covers/U-BULB.jpg",
-   "copertina_ms": 17141
+   "didascalia": "−87%: the Dow Jones from September 1929 (362) to June 1932 (47), monthly averages. In April 1930 it bounced to 285 — it looked like a recovery. Unemployment went from under 1% to over 25%. Would you have bought in April 1930? 👇 Data: NBER via FRED, in NEXUS — link in bio. #stockmarket #dowjones #1929 #history #investing",
+   "copertina": "reels/covers/N-dow1932.jpg",
+   "copertina_ms": 2200
   },
   {
    "id": "U-MOON-reel",
@@ -1453,6 +1453,34 @@
    "didascalia": "Who is still having children? 👶 Births per woman in 2023: Niger 6.06, India 1.98, USA 1.62, Italy 1.21, South Korea 0.72 (World Bank). About 2.1 keeps a population stable. Explore fertility for every country in NEXUS — link in bio. #fertility #birthrate #population #demography #italy",
    "copertina": "reels/covers/U-STROLLERS.jpg",
    "copertina_ms": 19232
+  },
+  {
+   "id": "U-SIGNAL-reel",
+   "codice": "U-SIGNAL",
+   "tipo": "reel",
+   "data": "2027-01-02",
+   "ora": "12:30",
+   "titolo": "Italy, signal bars",
+   "media": [
+    "reels/U-SIGNAL.mp4"
+   ],
+   "didascalia": "Italia, tacche piene 📶🇮🇹 Internet users in Italy: 0.5% (1995), 23.1% (2000), 53.7% (2010), 89.2% (2024) — World Bank, ITU data. Explore technology data in NEXUS — link in bio. #italia #italy #internet #tecnologia #digitale",
+   "copertina": "reels/covers/U-SIGNAL.jpg",
+   "copertina_ms": 14859
+  },
+  {
+   "id": "U-BULB-reel",
+   "codice": "U-BULB",
+   "tipo": "reel",
+   "data": "2027-01-03",
+   "ora": "12:30",
+   "titolo": "The world, switching on",
+   "media": [
+    "reels/U-BULB.mp4"
+   ],
+   "didascalia": "Switching the world on 💡 Share of people with electricity: 73.2% (1998), 80.7% (2005), 86.9% (2015), 91.9% (2024) — World Bank. About one person in twelve is still without it. Explore energy data in NEXUS — link in bio. #electricity #energy #development #world #humanprogress",
+   "copertina": "reels/covers/U-BULB.jpg",
+   "copertina_ms": 17141
   }
  ]
 }
