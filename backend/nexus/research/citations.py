@@ -155,6 +155,77 @@ def _title_match(local: str, meta: dict, local_authors: list[str] | None = None)
     return "match" if best >= 0.93 else "mismatch"
 
 
+# --- EUR-Lex (atti dell'UE senza DOI): titolo e data dal registro Cellar dell'Ufficio delle pubblicazioni -----
+
+CELLAR_SPARQL = "https://publications.europa.eu/webapi/rdf/sparql"
+_CELEX = re.compile(r"CELEX(?::|%3A)+([0-9A-Z()]{6,20})", re.I)
+
+
+def celex_of(*texts: str) -> str | None:
+    """Il numero CELEX di un atto UE, se compare nell'URL o in un campo della scheda (es. «CELEX:31971D0066»)."""
+    for t in texts:
+        m = _CELEX.search(t or "")
+        if m:
+            return m.group(1).upper()
+    return None
+
+
+def eurlex_lookup(celex: str, timeout: float = 15.0, client: httpx.Client | None = None) -> RegistryResult:
+    """Titoli (italiano e inglese) e data dell'atto dal registro Cellar. «found» dice solo che l'atto esiste."""
+    own = client is None
+    client = client or httpx.Client(timeout=timeout, headers={"User-Agent": "NEXUS/0.1 (research platform)"})
+    q = ('PREFIX cdm: <http://publications.europa.eu/ontology/cdm#> SELECT ?title ?date ?lang WHERE { '
+         f'?w cdm:resource_legal_id_celex "{celex}"^^<http://www.w3.org/2001/XMLSchema#string> . '
+         'OPTIONAL { ?w cdm:work_date_document ?date } . ?e cdm:expression_belongs_to_work ?w . '
+         '?e cdm:expression_uses_language ?lang . ?e cdm:expression_title ?title . '
+         'FILTER(?lang IN (<http://publications.europa.eu/resource/authority/language/ITA>, '
+         '<http://publications.europa.eu/resource/authority/language/ENG>)) } LIMIT 6')
+    url = f"https://eur-lex.europa.eu/legal-content/IT/TXT/?uri=CELEX:{celex}"
+    try:
+        r = client.get(CELLAR_SPARQL, params={"query": q}, headers={"Accept": "application/sparql-results+json"})
+    except httpx.HTTPError as exc:
+        return RegistryResult("unavailable", f"Registro EUR-Lex non raggiungibile ({type(exc).__name__}): riprova più tardi.", {})
+    finally:
+        if own:
+            client.close()
+    if r.status_code != 200:
+        return RegistryResult("unavailable", f"Registro EUR-Lex: risposta HTTP {r.status_code}.", {})
+    rows = r.json().get("results", {}).get("bindings", [])
+    if not rows:
+        return RegistryResult("not_found", f"Nessun atto con numero CELEX {celex} nel registro EUR-Lex.", {"registry_url": url})
+    titles = list(dict.fromkeys(b["title"]["value"] for b in rows if b.get("title")))
+    date = next((b["date"]["value"] for b in rows if b.get("date")), "")
+    return RegistryResult("found", "Atto trovato nel registro EUR-Lex.", {
+        "registry": "EUR-Lex (Cellar)", "registry_url": url, "celex": celex, "titles": titles, "title": titles[0] if titles else "",
+        "year": int(date[:4]) if date[:4].isdigit() else None, "date": date})
+
+
+def compare_eurlex(src, meta: dict) -> dict:
+    """Confronto della scheda con l'atto EUR-Lex: titolo (parole in comune, in qualunque ordine) e anno."""
+    def words(t: str) -> set[str]:
+        return {w for w in _norm(t).split() if len(w) > 2 and not w.isdigit()}
+
+    fields: dict[str, dict] = {"celex": {"status": "match", "local": meta.get("celex"), "registry": meta.get("celex"), "label": "numero CELEX"}}
+    loc = words(src.title or "")
+    best, best_t = 0.0, meta.get("title", "")
+    for t in meta.get("titles") or [meta.get("title", "")]:
+        reg = words(t)
+        if loc and reg:
+            score = len(loc & reg) / len(loc | reg)
+            if score > best:
+                best, best_t = score, t
+    fields["title"] = {"status": "match" if best >= 0.6 else ("missing_local" if not loc else "mismatch"),
+                       "local": src.title, "registry": best_t, "label": "titolo"}
+    y = meta.get("year")
+    if not y:
+        fields["year"] = {"status": "missing_registry", "local": src.year, "registry": None, "label": "anno"}
+    elif not src.year:
+        fields["year"] = {"status": "missing_local", "local": None, "registry": y, "label": "anno"}
+    else:
+        fields["year"] = {"status": "match" if int(src.year) == int(y) else "mismatch", "local": src.year, "registry": y, "label": "anno"}
+    return fields
+
+
 def compare_metadata(src, meta: dict) -> dict:
     """Confronta campo per campo DOI, titolo, autori, anno e rivista.
 

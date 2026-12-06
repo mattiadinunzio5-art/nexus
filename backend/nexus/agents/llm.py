@@ -87,30 +87,63 @@ class OpenAICompatibleClient(LLMClient):
         self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self.http = client or httpx.Client(timeout=timeout)
 
+    # Con i piani gratuiti (es. Groq) il limite è di poche richieste al minuto: invece di fallire, si aspetta
+    # quanto indica il fornitore e si riprova. Una risposta tagliata (finish_reason «length») si richiede una
+    # volta con più spazio: i modelli che «ragionano» consumano token prima della risposta.
+    MAX_ATTEMPTS = 5
+    MAX_WAIT_S = 60.0
+    MAX_TOTAL_WAIT_S = 180.0
+    sleep = staticmethod(time.sleep)
+
     def complete(self, system: str, user: str, max_tokens: int = 4000) -> LLMResult:
         t0 = time.perf_counter()
-        try:
-            r = self.http.post(
-                f"{self.base_url}/chat/completions", headers=self.headers,
-                json={"model": self.model, "max_tokens": max_tokens,
-                      "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
+        waited, notes, tokens = 0.0, [], max_tokens
+        for attempt in range(1, self.MAX_ATTEMPTS + 1):
+            try:
+                r = self.http.post(
+                    f"{self.base_url}/chat/completions", headers=self.headers,
+                    json={"model": self.model, "max_tokens": tokens,
+                          "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
+                )
+            except httpx.HTTPError as exc:
+                if attempt < self.MAX_ATTEMPTS and waited + 5 <= self.MAX_TOTAL_WAIT_S:
+                    self.sleep(5.0)
+                    waited += 5
+                    continue
+                raise ProviderError(f"Endpoint non raggiungibile: {type(exc).__name__}", retryable=True) from exc
+            if r.status_code in (401, 403):
+                raise ProviderError("Chiave AI rifiutata dal fornitore: controllala o creane una nuova, poi aggiornala in Sistema → Credenziali.")
+            if r.status_code == 413:
+                raise ProviderError("Testo troppo lungo per il fornitore AI (HTTP 413): va diviso in parti più piccole.", retryable=False)
+            if r.status_code == 429 or r.status_code >= 500:
+                wait = min(_retry_after(r.headers, attempt), self.MAX_WAIT_S)
+                if attempt < self.MAX_ATTEMPTS and waited + wait <= self.MAX_TOTAL_WAIT_S:
+                    self.sleep(wait)
+                    waited += wait
+                    notes.append(f"Attesa di {wait:.0f} s per il limite del fornitore (HTTP {r.status_code}).")
+                    continue
+                if r.status_code == 429:
+                    raise ProviderError("Limite di richieste raggiunto presso il fornitore AI anche dopo le attese: riprova tra qualche minuto.",
+                                        retryable=True)
+            if r.status_code != 200:
+                raise ProviderError(_http_message(r.status_code, r.text, self.model), retryable=r.status_code >= 500)
+            d = r.json()
+            choice = (d.get("choices") or [{}])[0]
+            text = (choice.get("message") or {}).get("content") or ""
+            if choice.get("finish_reason") == "length" and tokens < 16000 and attempt < self.MAX_ATTEMPTS:
+                tokens = min(tokens * 2, 16000)
+                notes.append(f"Risposta tagliata: richiesta di nuovo con {tokens} token.")
+                continue
+            usage = d.get("usage") or {}
+            res = LLMResult(
+                text=text, provider=self.provider, model=d.get("model", self.model),
+                input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"),
+                stop_reason=choice.get("finish_reason"), duration_ms=int((time.perf_counter() - t0) * 1000),
             )
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"Endpoint non raggiungibile: {type(exc).__name__}", retryable=True) from exc
-        if r.status_code in (401, 403):
-            raise ProviderError("Chiave AI rifiutata dal fornitore: controllala o creane una nuova, poi aggiornala in Sistema → Credenziali.")
-        if r.status_code == 429:
-            raise ProviderError("Limite di richieste raggiunto presso il fornitore AI: riprova tra qualche minuto.", retryable=True)
-        if r.status_code != 200:
-            raise ProviderError(_http_message(r.status_code, r.text, self.model), retryable=r.status_code >= 500)
-        d = r.json()
-        choice = (d.get("choices") or [{}])[0]
-        usage = d.get("usage") or {}
-        return LLMResult(
-            text=(choice.get("message") or {}).get("content") or "", provider=self.provider, model=d.get("model", self.model),
-            input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"),
-            stop_reason=choice.get("finish_reason"), duration_ms=int((time.perf_counter() - t0) * 1000),
-        )
+            if notes:
+                res.notes = list(getattr(res, "notes", []) or []) + notes
+            return res
+        raise ProviderError("Fornitore AI non disponibile dopo più tentativi.", retryable=True)
 
 
 class AnthropicClient(LLMClient):
@@ -167,6 +200,24 @@ class AnthropicClient(LLMClient):
             output_tokens=resp.usage.output_tokens, stop_reason=resp.stop_reason,
             duration_ms=int((time.perf_counter() - t0) * 1000), notes=notes,
         )
+
+
+def _retry_after(headers, attempt: int) -> float:
+    """Secondi da attendere: Retry-After, poi le intestazioni di Groq/OpenAI («2.5s», «1m3s»), altrimenti 2, 4, 8… s."""
+    import re as _re
+
+    for k in ("retry-after", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"):
+        v = (headers.get(k) or "").strip()
+        if not v:
+            continue
+        try:
+            return max(1.0, float(v))
+        except ValueError:
+            m = _re.fullmatch(r"(?:(\d+)m)?(?:([\d.]+)s)?(?:(\d+)ms)?", v)
+            if m and any(m.groups()):
+                mins, secs, ms = m.groups()
+                return max(1.0, int(mins or 0) * 60 + float(secs or 0) + int(ms or 0) / 1000)
+    return float(2 ** attempt)
 
 
 def _http_message(status: int, body: str, model: str = "") -> str:

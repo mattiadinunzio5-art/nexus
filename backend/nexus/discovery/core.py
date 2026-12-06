@@ -116,6 +116,10 @@ class Runner:
         series = list(self.db.scalars(select(Series).where(Series.owner_id == uid).options(selectinload(Series.observations))))
         entities = {e.id: e for e in self.db.scalars(select(Entity).where(Entity.owner_id == uid))}
         rels = list(self.db.scalars(select(Relation).where(Relation.owner_id == uid)))
+        pid = (self.s.limits or {}).get("project_id")
+        if pid is not None:
+            # Sessione di un progetto: solo gli elementi collegati al progetto (anche quelli della Biblioteca).
+            events, series, entities, rels = self._project_data(pid, events, series, entities, rels)
         if sc.get("restricted"):
             ev_ids, se_ids, en_ids = set(sc.get("event_ids", [])), set(sc.get("series_ids", [])), set(sc.get("entity_ids", []))
             events_in = [e for e in events if e.id in ev_ids]
@@ -124,6 +128,29 @@ class Runner:
         else:
             events_in, series_in, ent_scope = events, series, None
         return events_in, series_in, entities, rels, ent_scope, events, series
+
+    def _project_data(self, pid: int, events, series, entities, rels):
+        from ..core import library
+        from ..models import ProjectItem
+
+        items = self.db.execute(select(ProjectItem.item_type, ProjectItem.item_id).where(ProjectItem.project_id == pid)).all()
+        ids = {t: {i for tt, i in items if tt == t} for t in ("event", "series", "entity")}
+        owners = library.visible_owner_ids(self.db, self.user)
+        have_e, have_s = {e.id for e in events}, {s.id for s in series}
+        extra_e = ids["event"] - have_e
+        extra_s = ids["series"] - have_s
+        if extra_e:
+            events = events + list(self.db.scalars(select(HistoricalEvent).where(HistoricalEvent.id.in_(extra_e), HistoricalEvent.owner_id.in_(owners))
+                                                   .options(selectinload(HistoricalEvent.source_links), selectinload(HistoricalEvent.knowledge))))
+        if extra_s:
+            series = series + list(self.db.scalars(select(Series).where(Series.id.in_(extra_s), Series.owner_id.in_(owners))
+                                                   .options(selectinload(Series.observations))))
+        events = [e for e in events if e.id in ids["event"]]
+        series = [s for s in series if s.id in ids["series"]]
+        ev, se = {e.id for e in events}, {s.id for s in series}
+        entities = {k: e for k, e in entities.items() if k in ids["entity"] or e.event_id in ev or e.series_id in se}
+        rels = [r for r in rels if r.source_entity_id in entities and r.target_entity_id in entities]
+        return events, series, entities, rels
 
     def save_connections(self, cands: list[cx.Candidate]) -> tuple[int, int]:
         new = known = 0

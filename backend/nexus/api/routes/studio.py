@@ -25,8 +25,8 @@ def create_report(data: ReportCreate, db: DB, user: CurrentUser):
 
 @router.post("/reports/from-run/{run_id}", response_model=ReportOut, status_code=status.HTTP_201_CREATED,
              summary="Bozza di rapporto da una ricerca approvata della War Room")
-def report_from_run(run_id: int, db: DB, user: CurrentUser):
-    return svc.from_research_run(db, user, run_id)
+def report_from_run(run_id: int, db: DB, user: CurrentUser, settings: AppSettings):
+    return svc.from_research_run(db, user, run_id, settings)
 
 
 @router.get("/reports/{report_id}", response_model=ReportOut)

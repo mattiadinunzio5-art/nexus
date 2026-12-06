@@ -115,7 +115,32 @@ def verify_source(db: Session, user: User, source_id: int, method: str, note: st
         s.verification_note = note or "Controllata dall'utente sull'originale."
     else:
         if not s.doi:
-            raise ValidationFailedError("La verifica su registro richiede un DOI.")
+            from ..research.citations import celex_of, compare_eurlex, eurlex_lookup
+
+            celex = celex_of(s.url or "", getattr(s, "identifier", "") or "", s.notes if hasattr(s, "notes") else "")
+            if not celex:
+                raise ValidationFailedError("La verifica su registro richiede un DOI o, per gli atti dell'UE, il numero CELEX nell'URL "
+                                            "(es. eur-lex.europa.eu/…?uri=CELEX:31971D0066). Le altre fonti si verificano sull'originale.")
+            res = eurlex_lookup(celex)
+            if res.status == "unavailable":
+                raise ValidationFailedError(res.note)
+            checked = utcnow().isoformat()
+            if res.status == "not_found":
+                s.verification_status, s.verification_note = "not_found", res.note
+                s.verification_details = {"registry": "EUR-Lex (Cellar)", "registry_url": res.metadata.get("registry_url", ""),
+                                          "checked_at": checked, "doi_exists": False, "fields": {}}
+            else:
+                fields = compare_eurlex(s, res.metadata)
+                s.verification_status, s.verification_note = registry_verdict(fields)
+                s.verification_details = {"registry": "EUR-Lex (Cellar)", "registry_url": res.metadata.get("registry_url", ""),
+                                          "checked_at": checked, "doi_exists": True, "fields": fields,
+                                          "registry_metadata": {k: res.metadata.get(k) for k in ("title", "titles", "year", "date", "celex")}}
+            s.verified_at = utcnow()
+            activity.record(db, user=user, actor="user", action="source.verify", entity_type="source", entity_id=s.id,
+                            summary=f"Verifica fonte «{s.title[:60]}» su EUR-Lex: {s.verification_status}")
+            db.commit()
+            db.refresh(s)
+            return s
         result = crossref_lookup(s.doi)
         if result.status == "unavailable":
             raise ValidationFailedError(result.note)

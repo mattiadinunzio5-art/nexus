@@ -137,6 +137,7 @@ def translate_query(client: llm.LLMClient | None, q: str) -> list[str]:
 # --- 3. Proposte da un documento --------------------------------------------------------------
 
 _YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b")
+EXTRACT_BATCH_CHARS = 4000
 
 
 def extract_from_document(db: Session, user: User, settings: Settings, document_id: int) -> dict:
@@ -149,7 +150,9 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
     chunks = list(db.scalars(select(DocumentChunk).where(DocumentChunk.document_id == doc.id).order_by(DocumentChunk.ordinal)))
     if not chunks:
         raise ValidationFailedError("Il documento non contiene testo estratto.")
-    # Prima i passaggi con date, poi gli altri, fino a ~12.000 caratteri.
+    # Prima i passaggi con date, poi gli altri, fino a ~12.000 caratteri, divisi in parti da ~4.000: i fornitori
+    # gratuiti rifiutano le richieste lunghe (HTTP 413) e tagliano le risposte troppo lunghe. Ogni parte è una
+    # richiesta a sé: se una fallisce, le altre restano valide.
     ranked = sorted(chunks, key=lambda c: (-len(_YEAR.findall(c.text)), c.ordinal))
     picked, size = [], 0
     for c in ranked:
@@ -159,19 +162,43 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
         size += len(c.text)
     picked.sort(key=lambda c: c.ordinal)
     ev = {f"P{i}": c for i, c in enumerate(picked, start=1)}
-    block = "\n".join(wrap_untrusted(k, c.locator or f"segmento {c.ordinal}", c.text) for k, c in ev.items())
-    prompt = (
-        "Dai passaggi seguenti proponi elementi per l'archivio storico dell'utente. Solo ciò che i passaggi affermano esplicitamente.\n"
-        '{"events": [{"title": "...", "start_year": 1973, "end_year": null, "countries": ["..."], "description": "una frase", "evidence": "P1", "quote": "frase copiata ALLA LETTERA"}],\n'
-        ' "entities": [{"name": "...", "entity_type": "' + "|".join(t for t in ENTITY_TYPES if t != "event") + '", "evidence": "P2", "quote": "..."}],\n'
-        ' "relations": [{"source": "nome entità o titolo evento", "target": "...", "relation_type": "' + "|".join(RELATION_TYPES) + '", "evidence": "P3", "quote": "..."}]}\n'
-        "Massimo 8 eventi, 12 entità, 8 relazioni. Titoli in italiano.\n\n" + block
-    )
-    try:
-        res = client.complete(SYSTEM, prompt, 3500)
-        data = guard.parse_json(res.text)
-    except (llm.ProviderError, guard.ParseError) as exc:
-        raise ValidationFailedError(f"Proposte AI non disponibili: {exc}") from exc
+    batches, cur, cur_size = [], [], 0
+    for k, c in ev.items():
+        if cur and cur_size + len(c.text) > EXTRACT_BATCH_CHARS:
+            batches.append(cur)
+            cur, cur_size = [], 0
+        cur.append(k)
+        cur_size += len(c.text)
+    if cur:
+        batches.append(cur)
+    data: dict[str, list] = {"events": [], "entities": [], "relations": []}
+    failures: list[str] = []
+    for keys in batches:
+        block = "\n".join(wrap_untrusted(k, ev[k].locator or f"segmento {ev[k].ordinal}", ev[k].text) for k in keys)
+        prompt = (
+            "Dai passaggi seguenti proponi elementi per l'archivio storico dell'utente. Solo ciò che i passaggi affermano esplicitamente.\n"
+            '{"events": [{"title": "...", "start_year": 1973, "end_year": null, "countries": ["..."], "description": "una frase", "evidence": "P1", "quote": "frase copiata ALLA LETTERA"}],\n'
+            ' "entities": [{"name": "...", "entity_type": "' + "|".join(t for t in ENTITY_TYPES if t != "event") + '", "evidence": "P2", "quote": "..."}],\n'
+            ' "relations": [{"source": "nome entità o titolo evento", "target": "...", "relation_type": "' + "|".join(RELATION_TYPES) + '", "evidence": "P3", "quote": "..."}]}\n'
+            "Massimo 4 eventi, 6 entità, 4 relazioni. Titoli in italiano. Citazioni brevi (una frase).\n\n" + block
+        )
+        part = None
+        for _ in range(2):  # una risposta con JSON incompleto si richiede una volta
+            try:
+                part = guard.parse_json(client.complete(SYSTEM, prompt, 3500).text)
+                break
+            except guard.ParseError as exc:
+                part, err = None, str(exc)
+            except llm.ProviderError as exc:
+                part, err = None, str(exc)
+                break
+        if part is None:
+            failures.append(err)
+            continue
+        for key in data:
+            data[key] += [x for x in (part.get(key) or []) if isinstance(x, dict)]
+    if len(failures) == len(batches):
+        raise ValidationFailedError(f"Proposte AI non disponibili: {failures[0]}")
 
     def anchor(it: dict) -> DocumentChunk | None:
         c = ev.get(str(it.get("evidence", "")))
@@ -180,7 +207,7 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
 
     out: dict[str, list] = {"events": [], "entities": [], "relations": []}
     dropped = 0
-    for it in (data.get("events") or [])[:8]:
+    for it in (data.get("events") or [])[:12]:
         c = anchor(it) if isinstance(it, dict) else None
         try:
             y = int(it.get("start_year")) if c else None
@@ -194,14 +221,14 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
                               "countries": [str(x)[:120] for x in (it.get("countries") or [])][:10],
                               "description": str(it.get("description", ""))[:1000], "quote": str(it["quote"]).strip(),
                               "chunk_id": c.id, "locator": c.locator})
-    for it in (data.get("entities") or [])[:12]:
+    for it in (data.get("entities") or [])[:18]:
         c = anchor(it) if isinstance(it, dict) else None
         if c is None or it.get("entity_type") not in ENTITY_TYPES or it.get("entity_type") == "event" or not str(it.get("name", "")).strip():
             dropped += 1
             continue
         out["entities"].append({"name": str(it["name"]).strip()[:200], "entity_type": it["entity_type"], "quote": str(it["quote"]).strip(),
                                 "chunk_id": c.id, "locator": c.locator})
-    for it in (data.get("relations") or [])[:8]:
+    for it in (data.get("relations") or [])[:12]:
         c = anchor(it) if isinstance(it, dict) else None
         if c is None or it.get("relation_type") not in RELATION_TYPES or not it.get("source") or not it.get("target"):
             dropped += 1
@@ -215,4 +242,6 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
             "Gli eventi aggiunti restano «da verificare».")
     if dropped:
         note += f" {dropped} proposte scartate perché il passaggio citato non si ritrova nel documento o i dati non erano validi."
+    if failures:
+        note += f" {len(failures)} parti del documento su {len(batches)} non sono state lette dall'AI ({failures[0][:120]})."
     return {"provider": client.provider, "model": client.model, "document_id": doc.id, **out, "note": note}
