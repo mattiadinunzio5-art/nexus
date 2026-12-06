@@ -36,9 +36,9 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
-def _client(db: Session, user: User, settings: Settings) -> llm.LLMClient | None:
+def _client(db: Session, user: User, settings: Settings, light: bool = False) -> llm.LLMClient | None:
     try:
-        return ai.client_for(db, user, settings)
+        return ai.client_for(db, user, settings, light=light)
     except llm.ProviderError:
         return None
 
@@ -134,6 +134,31 @@ def translate_query(client: llm.LLMClient | None, q: str) -> list[str]:
     return [t for t in out if _norm(t) != _norm(q)][:2]
 
 
+def _event_conflicts(db: Session, user: User, events: list[dict]) -> int:
+    """Segna gli eventi proposti che sembrano lo stesso fatto di un evento già in archivio ma con un anno diverso."""
+    from ..core import library
+    from ..models import HistoricalEvent
+
+    if not events:
+        return 0
+    owners = library.visible_owner_ids(db, user)
+    existing = db.execute(select(HistoricalEvent.title, HistoricalEvent.start_year).where(HistoricalEvent.owner_id.in_(owners)).limit(5000)).all()
+
+    def words(t: str) -> set[str]:
+        return {w for w in _norm(t).split() if len(w) > 3}
+
+    n = 0
+    for ev in events:
+        mine = words(ev["title"])
+        for title, year in existing:
+            other = words(title or "")
+            if mine and other and len(mine & other) / len(mine | other) >= 0.5 and year is not None and year != ev["start_year"]:
+                ev["conflict"] = f"Simile a «{title}» ({year}) già in archivio: anno diverso, controlla la fonte."
+                n += 1
+                break
+    return n
+
+
 # --- 3. Proposte da un documento --------------------------------------------------------------
 
 _YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b")
@@ -144,7 +169,7 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
     from .documents import get_document
 
     doc = get_document(db, user, document_id)
-    client = _client(db, user, settings)
+    client = _client(db, user, settings, light=True)
     if client is None:
         raise ValidationFailedError("Le proposte dai documenti richiedono l'AI: attivala in Sistema (o chiedi all'amministratore l'AI condivisa).")
     chunks = list(db.scalars(select(DocumentChunk).where(DocumentChunk.document_id == doc.id).order_by(DocumentChunk.ordinal)))
@@ -235,6 +260,7 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
             continue
         out["relations"].append({"source": str(it["source"])[:200], "target": str(it["target"])[:200], "relation_type": it["relation_type"],
                                  "quote": str(it["quote"]).strip(), "chunk_id": c.id, "locator": c.locator})
+    conflicts = _event_conflicts(db, user, out["events"])
     activity.record(db, user=user, actor="ai", action="documents.extract", entity_type="document", entity_id=doc.id,
                     summary=f"Proposte AI da «{doc.title[:60]}»: {len(out['events'])} eventi, {len(out['entities'])} entità, {len(out['relations'])} relazioni")
     db.commit()
@@ -242,6 +268,9 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
             "Gli eventi aggiunti restano «da verificare».")
     if dropped:
         note += f" {dropped} proposte scartate perché il passaggio citato non si ritrova nel documento o i dati non erano validi."
+    if conflicts:
+        note += (f" {conflicts} eventi proposti sono in conflitto con eventi già in archivio (stesso fatto, anno diverso): "
+                 "sono segnati e non vanno aggiunti senza controllare la fonte.")
     if failures:
         note += f" {len(failures)} parti del documento su {len(batches)} non sono state lette dall'AI ({failures[0][:120]})."
     return {"provider": client.provider, "model": client.model, "document_id": doc.id, **out, "note": note}

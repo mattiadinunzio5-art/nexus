@@ -53,7 +53,7 @@ def test_interrupted_run_resumes_from_checkpoint(env, monkeypatch):
         calls["plan"] += 1
         return real_plan(self)
 
-    def crash(self, evidence):
+    def crash(self, evidence, *a, **k):
         raise KeyboardInterrupt  # simula l'arresto del processo: niente gestione degli errori
 
     monkeypatch.setattr(workflow.Runner, "plan", counting_plan)

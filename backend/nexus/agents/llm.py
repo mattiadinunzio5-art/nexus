@@ -21,9 +21,10 @@ _FALLBACK_MODELS = {"claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "cla
 class ProviderError(Exception):
     """Errore del provider, con messaggio comprensibile e indicazione se ritentabile."""
 
-    def __init__(self, message: str, retryable: bool = False):
+    def __init__(self, message: str, retryable: bool = False, retry_after: float | None = None):
         super().__init__(message)
         self.retryable = retryable
+        self.retry_after = retry_after  # secondi suggeriti dal fornitore prima di riprovare (limite di richieste)
 
 
 @dataclass
@@ -90,9 +91,11 @@ class OpenAICompatibleClient(LLMClient):
     # Con i piani gratuiti (es. Groq) il limite è di poche richieste al minuto: invece di fallire, si aspetta
     # quanto indica il fornitore e si riprova. Una risposta tagliata (finish_reason «length») si richiede una
     # volta con più spazio: i modelli che «ragionano» consumano token prima della risposta.
-    MAX_ATTEMPTS = 5
-    MAX_WAIT_S = 60.0
-    MAX_TOTAL_WAIT_S = 180.0
+    # Attese brevi dentro la chiamata: oltre, la ricerca va in pausa nella coda e riprende più tardi (jobs.py),
+    # così nessuna richiesta resta bloccata per minuti.
+    MAX_ATTEMPTS = 4
+    MAX_WAIT_S = 20.0
+    MAX_TOTAL_WAIT_S = 30.0
     sleep = staticmethod(time.sleep)
 
     def complete(self, system: str, user: str, max_tokens: int = 4000) -> LLMResult:
@@ -123,8 +126,8 @@ class OpenAICompatibleClient(LLMClient):
                     notes.append(f"Attesa di {wait:.0f} s per il limite del fornitore (HTTP {r.status_code}).")
                     continue
                 if r.status_code == 429:
-                    raise ProviderError("Limite di richieste raggiunto presso il fornitore AI anche dopo le attese: riprova tra qualche minuto.",
-                                        retryable=True)
+                    raise ProviderError("Limite di richieste raggiunto presso il fornitore AI: la richiesta va ripetuta più tardi.",
+                                        retryable=True, retry_after=_retry_after(r.headers, attempt))
             if r.status_code != 200:
                 raise ProviderError(_http_message(r.status_code, r.text, self.model), retryable=r.status_code >= 500)
             d = r.json()
@@ -144,6 +147,32 @@ class OpenAICompatibleClient(LLMClient):
                 res.notes = list(getattr(res, "notes", []) or []) + notes
             return res
         raise ProviderError("Fornitore AI non disponibile dopo più tentativi.", retryable=True)
+
+
+class FallbackClient(LLMClient):
+    """Usa il fornitore principale; se è al limite di richieste o non raggiungibile, passa subito alla riserva."""
+
+    def __init__(self, primary: LLMClient, backup: LLMClient):
+        self.primary, self.backup = primary, backup
+        self.provider, self.model = primary.provider, primary.model
+
+    def complete(self, system: str, user: str, max_tokens: int = 4000) -> LLMResult:
+        try:
+            return self.primary.complete(system, user, max_tokens)
+        except ProviderError as exc:
+            if not exc.retryable:
+                raise
+            res = self.backup.complete(system, user, max_tokens)
+            res.notes = [*res.notes, f"Fornitore principale al limite ({str(exc)[:80]}): risposta dal fornitore di riserva ({res.model})."]
+            return res
+
+
+# Modelli più piccoli per i compiti semplici (traduzione, piano, estrazione): sui piani gratuiti hanno limiti più larghi.
+LIGHT_MODELS = {"api.groq.com": "llama-3.1-8b-instant"}
+
+
+def light_model_for(base_url: str) -> str | None:
+    return next((m for host, m in LIGHT_MODELS.items() if host in (base_url or "")), None)
 
 
 class AnthropicClient(LLMClient):

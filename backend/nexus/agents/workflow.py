@@ -54,6 +54,14 @@ COUNTRY_TERMS = {"italia": "italy", "germania": "germany", "francia": "france", 
                  "regno": "united kingdom", "giappone": "japan", "cina": "china"}
 
 
+class RateLimited(Exception):
+    """Il fornitore AI chiede di aspettare: la ricerca va in pausa nella coda (non conta come tentativo fallito)."""
+
+    def __init__(self, message: str, retry_after: float):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class StepLimitExceeded(Exception):
     pass
 
@@ -83,8 +91,20 @@ class Runner:
         self.db.commit()
 
     def ai(self, role: str, user_prompt: str, max_tokens: int = 4000) -> tuple[dict, llm.LLMResult]:
-        res = self.client.complete(prompts.ROLES[role], user_prompt, max_tokens)  # type: ignore[union-attr]
-        return guard.parse_json(res.text), res
+        try:
+            res = self.client.complete(prompts.ROLES[role], user_prompt, max_tokens)  # type: ignore[union-attr]
+        except llm.ProviderError as exc:
+            if exc.retry_after is not None and role != "planner":
+                # Limite di richieste del fornitore (piani gratuiti): la ricerca va in pausa e riprende da qui, invece di
+                # registrare l'agente come fallito. Le fasi già completate restano nel checkpoint.
+                raise RateLimited(str(exc), exc.retry_after) from exc
+            raise
+        try:
+            return guard.parse_json(res.text), res
+        except guard.ParseError:
+            res = self.client.complete(prompts.ROLES[role], user_prompt + "\n\nRispondi SOLO con un oggetto JSON completo e valido.",
+                                       max_tokens)  # type: ignore[union-attr]
+            return guard.parse_json(res.text), res
 
     # --- fasi --------------------------------------------------------------------
 
@@ -192,11 +212,15 @@ class Runner:
     def evidence_block(self, evidence: list[dict], kinds: set[str] | None = None) -> str:
         return "\n".join(wrap_untrusted(e["id"], f"{e['label']} — {e['source']}", e["text"]) for e in evidence if not kinds or e["kind"] in kinds)
 
-    def analysis(self, evidence: list[dict]) -> dict[str, list[dict]]:
+    def analysis(self, evidence: list[dict], done: dict | None = None, save_partial=None) -> dict[str, list[dict]]:
         ev_by_id = {e["id"]: e for e in evidence}
-        results: dict[str, list[dict]] = {}
+        results: dict[str, list[dict]] = dict(done or {})
         q = self.run.question
         for role, kinds in (("historian", {"passage", "event"}), ("economist", {"passage", "series", "event"}), ("quant", {"series"})):
+            if role in results:
+                continue  # già fatto prima di una pausa per i limiti del fornitore
+            if save_partial and results:
+                save_partial(results)
             t0 = time.perf_counter()
             relevant = [e for e in evidence if e["kind"] in kinds]
             if self.client:
@@ -400,7 +424,7 @@ def execute(db: Session, run: ResearchRun, user: User, settings: Settings, clien
         if "analysis" in cp:
             analyses = cp["analysis"]
         else:
-            analyses = r.analysis(evidence)
+            analyses = r.analysis(evidence, cp.get("analysis_partial"), lambda part: save("analysis_partial", part))
             save("analysis", analyses)
         if "skeptic" in cp:
             skeptic_claims, checks = cp["skeptic"]["claims"], cp["skeptic"]["checks"]
@@ -410,6 +434,9 @@ def execute(db: Session, run: ResearchRun, user: User, settings: Settings, clien
         run.result = r.synthesize(evidence, analyses, skeptic_claims, checks)
         run.status = "awaiting_approval"
         run.error = None
+    except RateLimited:
+        db.rollback()
+        raise
     except StepLimitExceeded as exc:
         run.status, run.error = "failed", str(exc)
     except RetryableError:

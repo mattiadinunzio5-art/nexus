@@ -34,12 +34,13 @@ def test_rate_limit_waits_and_retries():
     assert any("Attesa" in n for n in r.notes)
 
 
-def test_groq_reset_header_and_give_up():
+def test_groq_reset_header_gives_up_quickly_with_retry_after():
     waits.clear()
     r = _client(lambda req: httpx.Response(429, headers={"x-ratelimit-reset-requests": "1m3s"}))
-    with pytest.raises(llm.ProviderError, match="anche dopo le attese"):
+    with pytest.raises(llm.ProviderError, match="più tardi") as exc:
         r.complete("s", "u")
-    assert waits and waits[0] == 60.0  # attesa limitata a 60 s
+    assert exc.value.retry_after == 63.0 and exc.value.retryable  # la ricerca andrà in pausa per ~1 minuto
+    assert sum(waits) <= llm.OpenAICompatibleClient.MAX_TOTAL_WAIT_S  # nessuna attesa lunga dentro la richiesta
 
 
 def test_truncated_answer_is_requested_again_with_more_tokens():
@@ -144,3 +145,62 @@ def test_ai_writing_is_checked_for_citations_and_numbers():
     assert not _faithful(src, "Nel 1973 la quota era del 6,5% [@12] e nel 1977 dell'1,9% [@12].")  # cifra nuova
     assert not _faithful(src, "Nel 1973 la quota era del 5,9% [@12] e nel 1977 dell'1,9% [@13].")  # citazione nuova
     assert not _faithful(src, "Nel 1973 la quota era del 5,9% e nel 1977 dell'1,9%, come mostrano i dati di bilancio.")  # citazioni perse
+
+
+
+def test_backup_provider_takes_over_on_rate_limit():
+    primary = _client(lambda req: httpx.Response(429, headers={"retry-after": "60"}))
+    backup = llm.OpenAICompatibleClient("http://y/v1", "k2", "gemini", client=httpx.Client(transport=httpx.MockTransport(lambda r: _ok("dalla riserva"))))
+    res = llm.FallbackClient(primary, backup).complete("s", "u")
+    assert res.text == "dalla riserva" and any("riserva" in n for n in res.notes)
+    bad = llm.OpenAICompatibleClient("http://y/v1", "k2", "g", client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(401))))
+    with pytest.raises(llm.ProviderError):
+        llm.FallbackClient(_client(lambda req: httpx.Response(401)), bad).complete("s", "u")  # errore non temporaneo: niente riserva
+
+
+def test_light_model_for_groq():
+    assert llm.light_model_for("https://api.groq.com/openai/v1") == "llama-3.1-8b-instant"
+    assert llm.light_model_for("https://example.org/v1") is None
+
+
+def test_rate_limited_run_pauses_without_using_attempts(app_and_db=None):
+    from types import SimpleNamespace as N
+
+    from nexus.agents import workflow
+
+    r = workflow.Runner.__new__(workflow.Runner)
+
+    class C:
+        def complete(self, *a, **k):
+            raise llm.ProviderError("limite", retryable=True, retry_after=42)
+
+    r.client = C()
+    with pytest.raises(workflow.RateLimited) as exc:
+        r.ai("historian", "x")
+    assert exc.value.retry_after == 42
+    with pytest.raises(llm.ProviderError):
+        r.ai("planner", "x")  # il piano ha la versione locale: nessuna pausa
+    assert N  # noqa
+
+
+def test_methodology_counts_ai_calls():
+    from types import SimpleNamespace as N
+
+    from nexus.services.studio import _ai_calls_line
+
+    run = N(steps=[N(executor="ai", status="executed"), N(executor="ai", status="failed"), N(executor="local", status="executed")],
+            checkpoint={"pauses": 3})
+    assert _ai_calls_line(run) == "- Richieste al modello AI: 1 riuscite, 1 non riuscite; 3 pause per il limite di richieste del fornitore."
+
+
+def test_extracted_event_conflicting_with_archive_is_flagged(client):
+    from nexus.services.assist import _event_conflicts
+
+    client.post("/api/history/events", json={"title": "Istituzione del Fondo sociale europeo", "start_year": 1957})
+    db = client.app.state.database.session_factory()
+    from nexus.models import User
+
+    user = db.query(User).order_by(User.id).first()
+    evs = [{"title": "Istituzione del Fondo sociale europeo", "start_year": 1973}, {"title": "Prima riforma del Fondo", "start_year": 1971}]
+    assert _event_conflicts(db, user, evs) == 1 and "1957" in evs[0]["conflict"] and "conflict" not in evs[1]
+    db.close()

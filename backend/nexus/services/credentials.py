@@ -10,7 +10,7 @@ from ..models import Credential, User
 from ..security import secrets
 from . import activity
 
-PROVIDERS = ("fred", "openai-compatible", "anthropic", "ollama")
+PROVIDERS = ("fred", "openai-compatible", "openai-compatible-backup", "anthropic", "ollama")
 
 
 def _out(provider: str, c: Credential | None) -> CredentialOut:
@@ -26,9 +26,9 @@ def list_credentials(db: Session, user: User) -> list[CredentialOut]:
 def set_credential(db: Session, user: User, settings: Settings, data: CredentialIn, service: str = "") -> CredentialOut:
     if data.provider in ("fred", "anthropic") and not data.secret:
         raise ValidationFailedError("La chiave API è obbligatoria per questo servizio.")
-    if data.provider in ("openai-compatible", "ollama") and data.base_url and not data.base_url.startswith(("http://", "https://")):
+    if data.provider in ("openai-compatible", "openai-compatible-backup", "ollama") and data.base_url and not data.base_url.startswith(("http://", "https://")):
         raise ValidationFailedError("base_url deve iniziare con http:// o https://")
-    if data.provider == "openai-compatible" and not (data.base_url and data.model):
+    if data.provider in ("openai-compatible", "openai-compatible-backup") and not (data.base_url and data.model):
         raise ValidationFailedError("Per un endpoint compatibile OpenAI servono base_url e model.")
     c = db.scalar(select(Credential).where(Credential.owner_id == user.id, Credential.provider == data.provider))
     if c is None:

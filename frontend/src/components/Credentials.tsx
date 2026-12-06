@@ -13,6 +13,7 @@ const META: Record<string, { label: string; secret: boolean; url: boolean; model
   fred: { label: 'FRED (St. Louis Fed)', secret: true, url: false, model: false, note: 'Chiave gratuita su fred.stlouisfed.org → My Account → API Keys.' },
   ollama: { label: 'Ollama (modelli locali)', secret: false, url: true, model: true, note: 'Gratuito, gira sul tuo computer. URL predefinito http://127.0.0.1:11434.' },
   'openai-compatible': { label: 'Endpoint compatibile OpenAI', secret: true, url: true, model: true, note: "Qualsiasi servizio con API /chat/completions. I costi dipendono dal fornitore." },
+  'openai-compatible-backup': { label: 'Fornitore AI di riserva (compatibile OpenAI)', secret: true, url: true, model: true, note: "Facoltativo: entra in gioco quando il fornitore principale è al limite di richieste. Es. Google Gemini gratuito: URL https://generativelanguage.googleapis.com/v1beta/openai, modello gemini-2.5-flash." },
   anthropic: { label: 'Anthropic API', secret: true, url: false, model: true, note: 'Servizio a pagamento: usato solo se configuri tu la chiave.' },
 };
 

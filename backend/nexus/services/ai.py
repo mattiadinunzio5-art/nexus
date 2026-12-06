@@ -138,8 +138,13 @@ def select_provider(db: Session, user: User, settings: Settings, provider: str, 
     return value
 
 
-def client_for(db: Session, user: User, settings: Settings) -> llm.LLMClient | None:
-    """Client del provider selezionato, oppure None in modalità locale."""
+def client_for(db: Session, user: User, settings: Settings, light: bool = False) -> llm.LLMClient | None:
+    """Client del provider selezionato, oppure None in modalità locale.
+
+    light=True: per i compiti semplici si usa, se esiste, un modello più piccolo dello stesso fornitore (limiti più larghi
+    sui piani gratuiti). Se è configurato un fornitore di riserva compatibile OpenAI, entra in gioco quando il principale
+    è al limite di richieste.
+    """
     provider = selected_provider(db, user, settings)
     if provider == "none":
         return None
@@ -152,7 +157,13 @@ def client_for(db: Session, user: User, settings: Settings) -> llm.LLMClient | N
     if provider == "ollama":
         client = llm.OllamaClient(cfg.get("base_url", ""), cfg.get("model", ""))
     elif provider == "openai-compatible":
-        client = llm.OpenAICompatibleClient(cfg.get("base_url", ""), secret, cfg.get("model", ""))
+        model = cfg.get("model", "")
+        if light:
+            model = llm.light_model_for(cfg.get("base_url", "")) or model
+        client = llm.OpenAICompatibleClient(cfg.get("base_url", ""), secret, model)
+        b_secret, b_cfg = credentials.get_secret(db, owner, settings, "openai-compatible-backup")
+        if b_cfg.get("base_url") and b_cfg.get("model"):
+            client = llm.FallbackClient(client, llm.OpenAICompatibleClient(b_cfg["base_url"], b_secret, b_cfg["model"]))
     elif provider == "anthropic":
         if not secret:
             raise llm.ProviderError("Chiave Anthropic non configurata.")
