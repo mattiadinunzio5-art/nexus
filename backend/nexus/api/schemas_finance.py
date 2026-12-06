@@ -94,7 +94,7 @@ class CompareIn(BaseModel):
 
 
 class CredentialIn(BaseModel):
-    provider: Literal["fred", "openai-compatible", "anthropic", "ollama"]
+    provider: Literal["fred", "openai-compatible", "openai-compatible-backup", "anthropic", "ollama"]
     secret: Annotated[str, StringConstraints(max_length=500)] = ""
     base_url: Annotated[str, StringConstraints(max_length=300)] = ""
     model: Annotated[str, StringConstraints(max_length=120)] = ""

@@ -128,7 +128,7 @@ def fake_ai(monkeypatch):
     from nexus.services import ai
 
     fake = FakeLLM()
-    monkeypatch.setattr(ai, "client_for", lambda db, user, settings: fake)
+    monkeypatch.setattr(ai, "client_for", lambda db, user, settings, **k: fake)
     return fake
 
 
@@ -161,7 +161,7 @@ def test_ai_failures_are_recorded_and_fall_back(client, monkeypatch):
     from nexus.services import ai
 
     fake = FakeLLM(fail_roles=("PLANNER", "SYNTHESIZER"))
-    monkeypatch.setattr(ai, "client_for", lambda db, user, settings: fake)
+    monkeypatch.setattr(ai, "client_for", lambda db, user, settings, **k: fake)
     _seed(client)
     run = _run(client)
     steps = run["steps"]

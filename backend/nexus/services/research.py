@@ -189,7 +189,11 @@ def ask(db: Session, user: User, settings: Settings, question: str, document_ids
         except llm.ProviderError:
             client = None
         # La domanda tradotta dall'AI si aggiunge alla ricerca: trova i passaggi scritti nell'altra lingua.
-        extra = assist.translate_query(client, question)
+        try:
+            light = ai.client_for(db, user, settings, light=True)
+        except llm.ProviderError:
+            light = client
+        extra = assist.translate_query(light, question)
         passages, _ = retrieve(db, user, settings, " ".join([question, *extra]), "hybrid", limit, document_ids)
         passages = expand_tables(db, user, passages)
         return _ask_ai(db, user, settings, question, passages, translations=extra)

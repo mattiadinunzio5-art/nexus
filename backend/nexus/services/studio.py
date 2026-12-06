@@ -699,6 +699,16 @@ def document_table(db: Session, user: User, settings, document_id: int) -> DocTa
 CLAIM_LABEL = {"documented_fact": "Fatto documentato", "interpretation": "Interpretazione", "hypothesis": "Ipotesi", "estimate": "Stima", "missing": "Dato mancante"}
 
 
+def _ai_calls_line(run) -> str:
+    ok = sum(1 for s in run.steps if s.executor == "ai" and s.status == "executed")
+    ko = sum(1 for s in run.steps if s.executor == "ai" and s.status == "failed")
+    pauses = int((run.checkpoint or {}).get("pauses", 0))
+    if not ok and not ko:
+        return "- Richieste al modello AI: nessuna (motore locale)."
+    line = f"- Richieste al modello AI: {ok} riuscite, {ko} non riuscite"
+    return line + (f"; {pauses} pause per il limite di richieste del fornitore." if pauses else ".")
+
+
 def _step_label(step) -> str:
     """Come la Metodologia dichiara un agente: mai «ai» se il modello non ha prodotto il risultato."""
     if step.status == "skipped":
@@ -761,6 +771,7 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Re
             f"- Pianificazione: {run.plan.get('method', 'n.d.')}; query: {', '.join(run.plan.get('search_queries', []))}",
             f"- Evidenze raccolte: {len(run.evidence)} (documenti, eventi d'archivio, serie)",
             f"- Agenti: " + ", ".join(f"{s.agent} ({_step_label(s)})" for s in run.steps),
+            _ai_calls_line(run),
             f"- Approvata dall'utente il {run.decided_at:%d/%m/%Y}" if run.decided_at else "- Approvazione: n.d.",
         ]),
         "analysis": "\n\n".join(f"[{CLAIM_LABEL.get(c['type'], c['type'])}] {c['text']} {cite(c.get('evidence', []))}".strip()

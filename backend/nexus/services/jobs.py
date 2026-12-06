@@ -25,7 +25,7 @@ from ..models import ResearchRun
 
 LEASE_SECONDS = 120
 MAX_ATTEMPTS = 3
-RUN_TIMEOUT = timedelta(minutes=20)
+RUN_TIMEOUT = timedelta(minutes=90)  # con l'AI gratuita una ricerca può fare molte pause per i limiti del fornitore
 BACKOFF_SECONDS = (0, 30, 120)
 
 
@@ -93,6 +93,18 @@ def process(database: Database, settings: Settings, run_id: int | None = None) -
             logger.info("Ripresa della ricerca #%s dalla fase %s (tentativo %s)", run.id, list(run.checkpoint), run.attempts)
         try:
             workflow.execute(db, run, user, settings, client)
+        except workflow.RateLimited as exc:
+            run = db.get(ResearchRun, run.id)
+            wait = int(min(max(exc.retry_after or 30, 10), 300))
+            run.attempts = max(0, run.attempts - 1)  # una pausa per i limiti non è un tentativo fallito
+            run.status, run.next_attempt_at = "queued", utcnow() + timedelta(seconds=wait)
+            run.error = f"In pausa per il limite di richieste del fornitore AI: riprende tra {wait} secondi."
+            cp = dict(run.checkpoint or {})
+            cp["pauses"] = int(cp.get("pauses", 0)) + 1
+            run.checkpoint = cp
+            db.commit()
+            logger.info("Ricerca #%s in pausa per %ss (limite del fornitore AI)", run.id, wait)
+            return True
         except workflow.RetryableError as exc:
             run = db.get(ResearchRun, run.id)
             if run.attempts >= MAX_ATTEMPTS:

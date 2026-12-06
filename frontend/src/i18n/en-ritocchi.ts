@@ -1,6 +1,9 @@
 /** Testi rimasti in italiano dopo le Fasi 1–3 (frammenti accanto a valori, suggerimenti, voci di menu). Vedi en.ts. */
 export const EN_RITOCCHI: Record<string, string> = {
   'Biblioteca': 'Library', 'del': 'on',
+  'Fornitore AI di riserva (compatibile OpenAI)': 'Backup AI provider (OpenAI-compatible)',
+  "Facoltativo: entra in gioco quando il fornitore principale è al limite di richieste. Es. Google Gemini gratuito: URL https://generativelanguage.googleapis.com/v1beta/openai, modello gemini-2.5-flash.":
+    'Optional: used when the main provider hits its rate limit. E.g. free Google Gemini: URL https://generativelanguage.googleapis.com/v1beta/openai, model gemini-2.5-flash.',
   // Token per l'assistente (Account)
   "Token per l'assistente": 'Assistant token',
   'Permette a un assistente (per esempio Claude) di lavorare sul tuo account. Vale 30 giorni, si può revocare in ogni momento e un nuovo token sostituisce il precedente. Non condividerlo con nessun altro.':
