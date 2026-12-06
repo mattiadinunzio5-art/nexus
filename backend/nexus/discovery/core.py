@@ -194,7 +194,10 @@ class Runner:
                           f"es. nomi di indicatori, istituzioni, eventi]}}") if self.client else None
             if out:
                 data, res = out
-                concepts = [str(x)[:60] for x in data.get("concepts", [])][:12]
+                flat: list[str] = []
+                for x in data.get("concepts", []):  # alcuni modelli restituiscono {"it": ..., "en": ...}
+                    flat += [str(v) for v in x.values()] if isinstance(x, dict) else [str(x)]
+                concepts = [c[:60] for c in flat if c.strip()][:24]
                 executor = "ai"
         except (llm.ProviderError, guard.ParseError) as exc:
             self.log("understand", executor="ai", status="failed", summary="Interpretazione AI non riuscita: uso l'analisi locale.", error=str(exc), t0=t0)
@@ -211,6 +214,9 @@ class Runner:
                                                           " ".join(e.countries or [])])) >= 1]
         se_ids = [s.id for s in series if hit(f"{s.name} {s.category} {s.description[:300]}") >= 1]
         en_ids = [e.id for e in entities.values() if e.event_id is None and hit(" ".join([e.name, *(e.aliases or [])])) >= 1]
+        if (self.s.limits or {}).get("project_id") is not None:
+            # In un progetto l'ambito è già il progetto: eventi e serie collegati restano tutti in analisi.
+            ev_ids, se_ids = [e.id for e in events], [s.id for s in series]
         restricted = bool(ev_ids or se_ids or en_ids)
         period = query_period(q, [e.start_year for e in events if e.id in set(ev_ids)])
         self.s.scope = {"terms": list(wset)[:40], "concepts": concepts, "event_ids": ev_ids, "series_ids": se_ids, "entity_ids": en_ids,

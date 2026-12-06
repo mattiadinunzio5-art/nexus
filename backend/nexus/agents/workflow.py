@@ -137,8 +137,10 @@ class Runner:
         t0 = time.perf_counter()
         evidence: list[dict] = []
         seen_chunks: set[int] = set()
+        scope = self._project_scope()
+        doc_ids = self.run.options.get("document_ids") or (sorted(scope["document"]) if scope and scope["document"] else None)
         for qq in plan["search_queries"]:
-            passages, _ = research.retrieve(self.db, self.user, self.settings, qq, "hybrid", 6, self.run.options.get("document_ids"))
+            passages, _ = research.retrieve(self.db, self.user, self.settings, qq, "hybrid", 6, doc_ids)
             for p in passages:
                 if p.chunk_id not in seen_chunks and len(seen_chunks) < 12:
                     seen_chunks.add(p.chunk_id)
@@ -148,7 +150,10 @@ class Runner:
         # Eventi: punteggio = numero di termini della domanda presenti in titolo/descrizione.
         tset = set(plan.get("terms", []))
         scored = []
-        for e in self.db.scalars(select(HistoricalEvent).where(HistoricalEvent.owner_id == self.user.id)):
+        ev_q = select(HistoricalEvent).where(HistoricalEvent.owner_id == self.user.id)
+        if scope is not None:  # ricerca di un progetto: solo gli eventi collegati al progetto
+            ev_q = select(HistoricalEvent).where(HistoricalEvent.id.in_(scope["event"] or {-1}))
+        for e in self.db.scalars(ev_q):
             hay = set(terms(" ".join([e.title, e.description, e.causes, e.economic_implications, " ".join(e.countries)])))
             s = len(tset & hay)
             if s:
@@ -162,7 +167,10 @@ class Runner:
                              "reliability": e.reliability, "verified_sources": verified, "injection_flag": False})
         # Serie: selezionate esplicitamente o con nome pertinente; statistiche calcolate localmente.
         ids = self.run.options.get("series_ids") or []
-        candidates = list(self.db.scalars(select(Series).where(Series.owner_id == self.user.id)))
+        se_q = select(Series).where(Series.owner_id == self.user.id)
+        if scope is not None:
+            se_q = select(Series).where(Series.id.in_(scope["series"] or {-1}))
+        candidates = list(self.db.scalars(se_q))
         chosen = [s for s in candidates if s.id in ids]
         if not ids:
             cats = {c for c, words in CATEGORY_TERMS.items() if tset & words}
@@ -184,6 +192,20 @@ class Runner:
                   summary=f"Evidenze raccolte: {counts.get('passage', 0)} passaggi, {counts.get('event', 0)} eventi, {counts.get('series', 0)} serie",
                   output={"counts": dict(counts)}, issues=issues)
         return evidence, issues
+
+    def _project_scope(self) -> dict[str, set[int]] | None:
+        """Elementi collegati al progetto della ricerca (anche della Biblioteca); None se la ricerca non ha progetto."""
+        if not self.run.project_id:
+            return None
+        from ..core import library
+        from ..models import ProjectItem
+
+        rows = self.db.execute(select(ProjectItem.item_type, ProjectItem.item_id).where(ProjectItem.project_id == self.run.project_id)).all()
+        scope = {t: {i for tt, i in rows if tt == t} for t in ("document", "event", "series")}
+        owners = set(library.visible_owner_ids(self.db, self.user)) | {self.user.id}
+        scope["event"] = set(self.db.scalars(select(HistoricalEvent.id).where(HistoricalEvent.id.in_(scope["event"] or {-1}), HistoricalEvent.owner_id.in_(owners))))
+        scope["series"] = set(self.db.scalars(select(Series.id).where(Series.id.in_(scope["series"] or {-1}), Series.owner_id.in_(owners))))
+        return scope
 
     def _series_evidence(self, s: Series) -> dict:
         inp = analytics.SeriesInput(s.id, s.name, s.frequency, s.unit, [(o.date, o.value) for o in s.observations])

@@ -699,6 +699,19 @@ def document_table(db: Session, user: User, settings, document_id: int) -> DocTa
 CLAIM_LABEL = {"documented_fact": "Fatto documentato", "interpretation": "Interpretazione", "hypothesis": "Ipotesi", "estimate": "Stima", "missing": "Dato mancante"}
 
 
+def _mode_line(run) -> str:
+    if run.mode != "ai":
+        return "- Modalità: motore locale, senza modelli AI"
+    name = run.provider + (", " + run.model if run.model else "")
+    ok = sum(1 for s in run.steps if s.executor == "ai" and s.status == "executed")
+    ko = sum(1 for s in run.steps if s.executor == "ai" and s.status == "failed")
+    if ko and not ok:
+        return f"- Modalità: AI richiesta ({name}), ma nessuna richiesta è riuscita: tutto il lavoro è stato svolto dagli agenti locali"
+    if ko:
+        return f"- Modalità: mista — AI ({name}) per {ok} passaggi, agenti locali dove l'AI non è riuscita"
+    return f"- Modalità: AI ({name})"
+
+
 def _ai_calls_line(run) -> str:
     ok = sum(1 for s in run.steps if s.executor == "ai" and s.status == "executed")
     ko = sum(1 for s in run.steps if s.executor == "ai" and s.status == "failed")
@@ -767,7 +780,7 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Re
         "abstract": ((res.get("abstract") or "") + ("\n\n[Abstract generato da modello AI]" if run.mode == "ai" else "")) if res.get("abstract") else no_abstract,
         "introduction": f"Domanda di ricerca: {run.question}",
         "methodology": "\n".join([
-            f"- Modalità: {'AI (' + run.provider + (', ' + run.model if run.model else '') + ')' if run.mode == 'ai' else 'motore locale, senza modelli AI'}",
+            _mode_line(run),
             f"- Pianificazione: {run.plan.get('method', 'n.d.')}; query: {', '.join(run.plan.get('search_queries', []))}",
             f"- Evidenze raccolte: {len(run.evidence)} (documenti, eventi d'archivio, serie)",
             f"- Agenti: " + ", ".join(f"{s.agent} ({_step_label(s)})" for s in run.steps),
