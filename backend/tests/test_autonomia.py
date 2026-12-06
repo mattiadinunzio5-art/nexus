@@ -204,3 +204,22 @@ def test_extracted_event_conflicting_with_archive_is_flagged(client):
     evs = [{"title": "Istituzione del Fondo sociale europeo", "start_year": 1973}, {"title": "Prima riforma del Fondo", "start_year": 1971}]
     assert _event_conflicts(db, user, evs) == 1 and "1957" in evs[0]["conflict"] and "conflict" not in evs[1]
     db.close()
+
+
+
+def test_light_model_falls_back_when_missing():
+    llm.LightClient.unavailable.clear()
+    seen = []
+
+    def h(req):
+        import json as _j
+        m = _j.loads(req.content)["model"]
+        seen.append(m)
+        return httpx.Response(404, json={"error": {"message": "model not found"}}) if m == "piccolo" else _ok("dal principale")
+
+    mk = lambda m: llm.OpenAICompatibleClient("http://x/v1", "k", m, client=httpx.Client(transport=httpx.MockTransport(h)))
+    c = llm.LightClient(mk("piccolo"), mk("grande"))
+    assert c.complete("s", "u").text == "dal principale"
+    assert c.complete("s", "u").text == "dal principale"
+    assert seen == ["piccolo", "grande", "grande"]  # il modello mancante non viene richiesto di nuovo
+    llm.LightClient.unavailable.clear()

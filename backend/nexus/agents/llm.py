@@ -167,6 +167,28 @@ class FallbackClient(LLMClient):
             return res
 
 
+class LightClient(LLMClient):
+    """Modello leggero per i compiti semplici; se dà un errore qualsiasi (es. modello ritirato), si usa il client completo.
+
+    Un modello leggero che risponde «non esiste» viene ricordato e non più richiesto finché il processo è attivo.
+    """
+
+    unavailable: set[str] = set()
+
+    def __init__(self, light: LLMClient, full: LLMClient):
+        self.light, self.full = light, full
+        self.provider, self.model = full.provider, full.model
+
+    def complete(self, system: str, user: str, max_tokens: int = 4000) -> LLMResult:
+        if self.light.model not in self.unavailable:
+            try:
+                return self.light.complete(system, user, max_tokens)
+            except ProviderError as exc:
+                if not exc.retryable:
+                    self.unavailable.add(self.light.model)
+        return self.full.complete(system, user, max_tokens)
+
+
 # Modelli più piccoli per i compiti semplici (traduzione, piano, estrazione): sui piani gratuiti hanno limiti più larghi.
 LIGHT_MODELS = {"api.groq.com": "llama-3.1-8b-instant"}
 
