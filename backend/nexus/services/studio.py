@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from datetime import datetime
 
 from sqlalchemy import select
@@ -697,7 +699,30 @@ def document_table(db: Session, user: User, settings, document_id: int) -> DocTa
 CLAIM_LABEL = {"documented_fact": "Fatto documentato", "interpretation": "Interpretazione", "hypothesis": "Ipotesi", "estimate": "Stima", "missing": "Dato mancante"}
 
 
-def from_research_run(db: Session, user: User, run_id: int) -> Report:
+def _step_label(step) -> str:
+    """Come la Metodologia dichiara un agente: mai «ai» se il modello non ha prodotto il risultato."""
+    if step.status == "skipped":
+        return "non eseguito"
+    if step.status == "failed":
+        return f"{step.executor} non riuscito"
+    return step.executor
+
+
+def _conclusions(res: dict, claims: list[dict], cite) -> str:
+    """Conclusioni dalla sintesi; se manca, solo le affermazioni documentate e sostenute, con le citazioni (niente testo nuovo)."""
+    if res.get("conclusions"):
+        return str(res["conclusions"])
+    keep = [c for c in claims if c.get("type") == "documented_fact" and c.get("support", "strong") in ("strong", "partial")][:5]
+    lines = [f"- {c['text']} {cite(c.get('evidence', []))}".rstrip() for c in keep]
+    missing = sum(1 for c in claims if c.get("type") == "missing")
+    if missing:
+        lines.append(f"- Restano {missing} dati mancanti, elencati nei Limiti.")
+    if not lines:
+        return "[Conclusioni non generate: nessuna affermazione documentata e sostenuta dalle evidenze.]"
+    return "Affermazioni documentate e sostenute dalle evidenze raccolte:\n" + "\n".join(lines)
+
+
+def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Report:
     run = db.get(ResearchRun, run_id)
     if run is None or run.owner_id != user.id:
         raise NotFoundError("Ricerca non trovata.")
@@ -726,28 +751,151 @@ def from_research_run(db: Session, user: User, run_id: int) -> Report:
     claims = res.get("claims", [])
     r = create_report(db, user, ReportCreate(title=f"Ricerca: {run.question[:280]}", project_id=run.project_id), origin=f"research_run:{run.id}")
     r.contains_ai_text = run.mode == "ai"
+    no_abstract = ("[Abstract non generato: la sintesi AI non è riuscita o la ricerca è in modalità locale. "
+                   "Le affermazioni sostenute sono nelle sezioni Analisi e Conclusioni.]")
     body = {
-        "abstract": (res.get("abstract") or "") + ("\n\n[Abstract generato da modello AI]" if run.mode == "ai" and res.get("abstract") else ""),
+        "abstract": ((res.get("abstract") or "") + ("\n\n[Abstract generato da modello AI]" if run.mode == "ai" else "")) if res.get("abstract") else no_abstract,
         "introduction": f"Domanda di ricerca: {run.question}",
         "methodology": "\n".join([
             f"- Modalità: {'AI (' + run.provider + (', ' + run.model if run.model else '') + ')' if run.mode == 'ai' else 'motore locale, senza modelli AI'}",
             f"- Pianificazione: {run.plan.get('method', 'n.d.')}; query: {', '.join(run.plan.get('search_queries', []))}",
             f"- Evidenze raccolte: {len(run.evidence)} (documenti, eventi d'archivio, serie)",
-            f"- Agenti: " + ", ".join(f"{s.agent} ({'non eseguito' if s.status == 'skipped' else s.executor})" for s in run.steps),
+            f"- Agenti: " + ", ".join(f"{s.agent} ({_step_label(s)})" for s in run.steps),
             f"- Approvata dall'utente il {run.decided_at:%d/%m/%Y}" if run.decided_at else "- Approvazione: n.d.",
         ]),
         "analysis": "\n\n".join(f"[{CLAIM_LABEL.get(c['type'], c['type'])}] {c['text']} {cite(c.get('evidence', []))}".strip()
                                 for c in claims if c["type"] != "missing"),
         "evidence": "\n".join(f"- {e['id']}: {e['label']} — {e['source']}" + (f" {cite([e['id']])}" if e["id"] in source_of else "") for e in run.evidence),
         "counterarguments": "\n".join(f"- {x}" for x in res.get("limitations", [])),
-        "conclusions": "",
+        "conclusions": _conclusions(res, claims, cite),
         "limitations": "\n".join(f"- [Dato mancante] {c['text']}" for c in claims if c["type"] == "missing"),
     }
+    embeds, sim_note = _run_figures(db, user, run, settings)
+    if sim_note:
+        body["methodology"] += "\n" + sim_note
+    if settings is not None and run.mode == "ai":
+        notes = _ai_write(db, user, settings, run.question, body)
+        if notes:
+            body["methodology"] += "\n" + "\n".join(notes)
     for s in r.sections:
         s.body = body.get(s.key, "")
+        if s.key in embeds:
+            s.embeds = embeds[s.key]
     db.commit()
     db.refresh(r)
     return r
+
+
+def _run_figures(db: Session, user: User, run, settings) -> tuple[dict, str]:
+    """Grafico delle serie raccolte, tabella dei loro dati principali e una simulazione dell'Economic Laboratory."""
+    from . import finance
+
+    ids = list(dict.fromkeys(e["ref"]["series_id"] for e in run.evidence if e["kind"] == "series" and e.get("ref", {}).get("series_id")))
+    series = []
+    for sid in ids[:4]:
+        try:
+            series.append(finance.get_series(db, user, sid))
+        except Exception:  # noqa: BLE001 - una serie non più visibile non blocca il rapporto
+            continue
+    if not series:
+        return {}, ""
+    analysis: list[dict] = [{"type": "compare", "series_ids": [x.id for x in series], "rebase": False,
+                             "caption": "Le serie raccolte dalla ricerca, ciascuna con la sua fonte"}]
+    rows = []
+    for x in series:
+        obs = sorted((o for o in x.observations if o.value is not None), key=lambda o: o.date)
+        if not obs:
+            continue
+        first, last = obs[0], obs[-1]
+        hi = max(obs, key=lambda o: o.value)
+        y = lambda o: str(o.date)[:4]  # noqa: E731
+        rows.append([x.name[:100], f"{y(first)}: {first.value:,.4g}", f"{y(last)}: {last.value:,.4g}", f"{y(hi)}: {hi.value:,.4g}",
+                     (x.unit or "")[:60]])
+    if rows:
+        analysis.append({"type": "table", "caption": "Dati principali delle serie (primo, ultimo e massimo valore)",
+                         "columns": ["Serie", "Primo valore", "Ultimo valore", "Massimo", "Unità"], "rows": rows,
+                         "source_note": "; ".join(dict.fromkeys(x.source_label for x in series if x.source_label))[:600]})
+    out = {"analysis": analysis}
+    note = ""
+    main = max(series, key=lambda x: len(x.observations))
+    if len([o for o in main.observations if o.value is not None]) >= 12:
+        try:
+            from ..api.schemas_lab import BootstrapIn
+            from . import lab
+
+            sim = lab.run(db, user, "monte_carlo_bootstrap",
+                          BootstrapIn(title=f"Simulazione: {main.name[:150]}", series_id=main.id, years=5, n_paths=1000), settings)
+            out["conclusions"] = [{"type": "simulation", "simulation_id": sim.id,
+                                   "caption": f"Economic Laboratory: 5 anni di traiettorie dalle variazioni storiche di «{main.name[:120]}» "
+                                              "(bootstrap a blocchi). Esercizio di simulazione, non una previsione."}]
+            note = (f"- Simulazione: Economic Laboratory, bootstrap a blocchi delle variazioni storiche della serie «{main.name}» "
+                    "(1.000 traiettorie, 5 anni). Le fasce sono un prodotto del modello, non probabilità degli eventi.")
+        except Exception as exc:  # noqa: BLE001 - la simulazione è un di più: se non si può fare, si dichiara
+            note = f"- Simulazione non eseguita: {str(exc)[:200]}"
+    return out, note
+
+
+_NUM = re.compile(r"\d+(?:[.,]\d+)*")
+_CITE = re.compile(r"\[@\d+\]")
+
+
+def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> list[str]:
+    """L'AI di NEXUS riscrive in prosa Abstract, Analisi e Conclusioni dai soli contenuti della ricerca.
+
+    Controlli: devono restare tutte le citazioni [@N] e nessuna nuova; ogni cifra del testo nuovo deve esistere
+    nel testo di partenza. Se un controllo fallisce, la sezione resta nella forma verificata dal motore.
+    """
+    from ..agents import llm
+    from . import ai
+
+    try:
+        client = ai.client_for(db, user, settings)
+    except llm.ProviderError:
+        client = None
+    if client is None:
+        return ["- Stesura: nessun modello AI disponibile; il testo è il dossier del motore."]
+    notes = []
+    system = ("Sei il redattore di NEXUS, piattaforma di ricerca in storia economica. Scrivi in italiano accademico chiaro. "
+              "Usa SOLO le informazioni del testo fornito: niente fatti, nomi, date o cifre nuove. Mantieni ESATTAMENTE ogni marcatore "
+              "di citazione nella forma [@123] accanto alla frase che sostiene, e non aggiungerne altri. Distingui fatti, interpretazioni e "
+              "ipotesi come nel testo. Rispondi solo con il testo della sezione, senza titoli.")
+    plan = [("analysis", "Riscrivi questa analisi in paragrafi scorrevoli, raggruppando i punti per tema.", 2500),
+            ("conclusions", "Riscrivi queste conclusioni in un paragrafo che risponda alla domanda di ricerca.", 1200)]
+    for key, task, tokens in plan:
+        src = body.get(key, "")
+        if not src.strip() or src.startswith("["):
+            continue
+        try:
+            res = client.complete(system, f"Domanda di ricerca: {question}\n\n{task}\n\nTesto:\n{src}", tokens)
+            text = res.text.strip()
+        except llm.ProviderError as exc:
+            notes.append(f"- Stesura AI di «{key}» non riuscita ({str(exc)[:120]}): resta il testo del motore.")
+            continue
+        if not _faithful(src, text):
+            notes.append(f"- Stesura AI di «{key}» scartata dai controlli (citazioni o cifre non corrispondenti): resta il testo del motore.")
+            continue
+        body[key] = text + "\n\n[Testo redatto dal modello AI di NEXUS sulle sole evidenze della ricerca; citazioni e cifre controllate.]"
+        notes.append(f"- Stesura di «{key}»: modello AI di NEXUS ({client.provider}), con controllo di citazioni e cifre.")
+    if body.get("abstract", "").startswith("[Abstract non generato") and not body.get("conclusions", "").startswith("["):
+        try:
+            res = client.complete(system, f"Domanda di ricerca: {question}\n\nScrivi un abstract di 4-6 frasi, senza citazioni, "
+                                           f"basato solo su queste conclusioni:\n{body['conclusions']}", 800)
+            text = res.text.strip()
+            if text and _faithful(body["conclusions"], text, citations=False):
+                body["abstract"] = text + "\n\n[Abstract generato dal modello AI di NEXUS dalle conclusioni controllate]"
+                notes.append("- Abstract: modello AI di NEXUS, dalle conclusioni.")
+        except llm.ProviderError:
+            pass
+    return notes
+
+
+def _faithful(src: str, text: str, citations: bool = True) -> bool:
+    if not text or len(text) < 40:
+        return False
+    if citations and set(_CITE.findall(text)) != set(_CITE.findall(src)):
+        return False
+    nums_src = {n.replace(".", "").replace(",", "") for n in _NUM.findall(_CITE.sub("", src))}
+    return all(n.replace(".", "").replace(",", "") in nums_src for n in _NUM.findall(_CITE.sub("", text)))
 
 
 # --- Appunti ------------------------------------------------------------------------------------------------

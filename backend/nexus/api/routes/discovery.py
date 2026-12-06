@@ -15,6 +15,7 @@ Origin = Literal["mine", "library"]
 class SessionIn(BaseModel):
     mode: Literal["guided", "autonomous"] = "guided"
     query: Annotated[str, StringConstraints(max_length=2000)] = ""
+    project_id: int | None = None
 
 
 class StatusIn(BaseModel):
@@ -69,7 +70,7 @@ def overview(db: DB, user: CurrentUser) -> dict:
 
 @router.post("/sessions", status_code=status.HTTP_201_CREATED, summary="Avvia una sessione (guidata o autonoma), eseguita in background con limiti")
 def create_session(data: SessionIn, request: Request, background: BackgroundTasks, db: DB, user: CurrentUser, settings: AppSettings) -> dict:
-    s = svc.create_session(db, user, settings, data.mode, data.query)
+    s = svc.create_session(db, user, settings, data.mode, data.query, data.project_id)
     background.add_task(svc.run_in_background, request.app.state.database, settings, s.id)
     return svc.session_out(s)
 

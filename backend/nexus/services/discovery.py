@@ -57,8 +57,12 @@ def _recover_stale(db: Session, user: User) -> None:
     db.commit()
 
 
-def create_session(db: Session, user: User, settings: Settings, mode: str, query: str) -> DiscoverySession:
+def create_session(db: Session, user: User, settings: Settings, mode: str, query: str, project_id: int | None = None) -> DiscoverySession:
     _recover_stale(db, user)
+    if project_id is not None:
+        from . import sharing
+
+        sharing.require(db, user, project_id, "viewer")
     if mode == "guided" and not query.strip():
         raise ValidationFailedError("Scrivi la domanda da analizzare.")
     if db.scalar(select(DiscoverySession).where(DiscoverySession.owner_id == user.id, DiscoverySession.status.in_(("queued", "running")))):
@@ -71,7 +75,8 @@ def create_session(db: Session, user: User, settings: Settings, mode: str, query
         quotas.check(db, user, "ai_runs")
     s = DiscoverySession(owner_id=user.id, mode=mode, query=query.strip()[:2000],
                          limits={"max_seconds": settings.discovery_max_seconds, "max_llm_calls": settings.discovery_max_llm_calls if client else 0,
-                                 "max_items": settings.discovery_max_items, "provider": client.provider if client else "none"})
+                                 "max_items": settings.discovery_max_items, "provider": client.provider if client else "none",
+                                 **({"project_id": project_id} if project_id is not None else {})})
     db.add(s)
     db.flush()
     activity.record(db, user=user, actor="user", action="discovery.start", entity_type="discovery_session", entity_id=s.id,
