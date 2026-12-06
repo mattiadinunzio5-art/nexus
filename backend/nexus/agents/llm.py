@@ -162,7 +162,11 @@ class FallbackClient(LLMClient):
         except ProviderError as exc:
             if not exc.retryable:
                 raise
-            res = self.backup.complete(system, user, max_tokens)
+            try:
+                res = self.backup.complete(system, user, max_tokens)
+            except ProviderError as bexc:
+                # Riserva non utilizzabile: resta l'errore temporaneo del principale, così la ricerca va in pausa e riprende.
+                raise ProviderError(f"{exc} (riserva non disponibile: {str(bexc)[:120]})", retryable=True, retry_after=exc.retry_after) from bexc
             res.notes = [*res.notes, f"Fornitore principale al limite ({str(exc)[:80]}): risposta dal fornitore di riserva ({res.model})."]
             return res
 

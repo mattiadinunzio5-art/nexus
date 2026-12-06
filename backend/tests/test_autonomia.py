@@ -223,3 +223,45 @@ def test_light_model_falls_back_when_missing():
     assert c.complete("s", "u").text == "dal principale"
     assert seen == ["piccolo", "grande", "grande"]  # il modello mancante non viene richiesto di nuovo
     llm.LightClient.unavailable.clear()
+
+
+def test_backup_failure_keeps_primary_rate_limit_so_run_pauses():
+    primary = _client(lambda req: httpx.Response(429, headers={"retry-after": "60"}))
+    backup = llm.OpenAICompatibleClient("http://y/v1", "k2", "vecchio", client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404))))
+    with pytest.raises(llm.ProviderError) as exc:
+        llm.FallbackClient(primary, backup).complete("s", "u")
+    assert exc.value.retryable and exc.value.retry_after == 60.0 and "riserva non disponibile" in str(exc.value)
+
+
+def test_methodology_mode_line_is_honest():
+    from types import SimpleNamespace as N
+
+    from nexus.services.studio import _mode_line
+
+    ai_fail = N(executor="ai", status="failed")
+    ai_ok = N(executor="ai", status="executed")
+    assert "nessuna richiesta è riuscita" in _mode_line(N(mode="ai", provider="groq", model="m", steps=[ai_fail]))
+    assert "mista" in _mode_line(N(mode="ai", provider="groq", model="m", steps=[ai_ok, ai_fail]))
+    assert _mode_line(N(mode="ai", provider="groq", model="", steps=[ai_ok])) == "- Modalità: AI (groq)"
+
+
+def test_war_room_uses_only_project_events(client):
+    from nexus.agents import workflow
+    from nexus.models import ResearchRun, User
+
+    e_in = client.post("/api/history/events", json={"title": "Riforma del Fondo sociale europeo", "start_year": 1971}).json()["id"]
+    client.post("/api/history/events", json={"title": "Fondo sociale europeo creato", "start_year": 1973})
+    pid = client.post("/api/projects", json={"title": "Test FSE", "research_question": "FSE?"}).json()["id"]
+    r = client.post(f"/api/projects/{pid}/items", json={"item_type": "event", "item_id": e_in})
+    assert r.status_code in (200, 201), r.text
+    db = client.app.state.database.session_factory()
+    user = db.query(User).order_by(User.id).first()
+    run = ResearchRun(owner_id=user.id, project_id=pid, question="Fondo sociale europeo riforma", mode="local")
+    db.add(run)
+    db.commit()
+    runner = workflow.Runner.__new__(workflow.Runner)
+    runner.db, runner.user, runner.run, runner.settings, runner.client = db, user, run, client.app.state.settings, None
+    runner.step = lambda *a, **k: None
+    evidence, _ = runner.research({"search_queries": ["Fondo sociale europeo"], "terms": ["fondo", "sociale", "europeo", "riforma"]})
+    assert [e["ref"]["event_id"] for e in evidence if e["kind"] == "event"] == [e_in]
+    db.close()
