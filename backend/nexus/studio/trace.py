@@ -26,7 +26,7 @@ _CAUSAL = re.compile(
     r"\b(caus\w*|provoc\w*|determin\w*|portò|portarono|port[oa] a|grazie a|a causa|in seguito a|di conseguenza|perciò|quindi|"
     r"effett\w*|impatt\w*|dimostr\w*|prova\w*|sempre|mai|tutti|nessun\w*|il primo|la prima|il più|la più|"
     r"caused|led to|because|due to|therefore|proves?|always|never|first|largest|most)\b", re.I)
-_PAGE = re.compile(r"\b(p{1,2}\.|pag\.|pagg?\.|pp?\s|f\.|ff\.|c\.|cc\.|fol\.|§|col\.|n\.)\s*\w", re.I)
+_PAGE = re.compile(r"(?:\b(?:p{1,2}\.|pag\.|pagg?\.|pp?\s|f\.|ff\.|c\.|cc\.|fol\.|col\.|n\.|art\.|artt\.)|§)\s*\w", re.I)
 MIN_WORDS = 6
 
 # Sezioni che descrivono il lavoro stesso: le loro frasi non richiedono una fonte.

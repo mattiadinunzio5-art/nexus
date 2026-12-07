@@ -380,7 +380,12 @@ def event_data_connections(db: Session, events: list[HistoricalEvent], series: l
                 continue
             change = float(after.sum())
             z = (change - med) / scale
-            shown = f"{(np.exp(change) - 1) * 100:+.1f}%" if pct else f"{change:+.4g} {s.unit}"
+            if pct:
+                shown = f"{(np.exp(change) - 1) * 100:+.1f}%"
+            elif (s.unit or "").strip() in ("%", "percent", "per cent"):
+                shown = f"{change:+.4g} punti percentuali"  # serie già in percentuale: la differenza non è una variazione %
+            else:
+                shown = f"{change:+.4g} {s.unit}"
             # Quante finestre storiche hanno una variazione almeno altrettanto ampia: se sono molte, non è insolita.
             similar = int(((sums - med).abs() >= abs(change - med) - 1e-12).sum())
             if abs(z) < z_min or similar / len(sums) > 0.1:
@@ -395,8 +400,12 @@ def event_data_connections(db: Session, events: list[HistoricalEvent], series: l
                           {"kind": "data", "label": f"Variazione nei {len(after)} periodi successivi", "detail": f"{shown} (z robusto {z:+.1f})"},
                           {"kind": "data", "label": "Variazioni altrettanto ampie nella serie", "detail": f"{similar} su {len(sums)} finestre di {window} periodi"}],
                 source_ids=src_ids, score=min(abs(z), 10.0),
-                explanation=(f"Dopo «{e.title}» ({fmt_years(*event_span(e))}) la serie «{s.name}» registra una variazione insolita "
-                             f"({shown}, z robusto {z:+.1f}). La coincidenza temporale merita una verifica."),
+                explanation=(f"Nei periodi {after.index[0].strftime('%Y' if s.frequency in ('A', 'annual', 'yearly') else '%Y-%m')}–"
+                             f"{after.index[-1].strftime('%Y' if s.frequency in ('A', 'annual', 'yearly') else '%Y-%m')}, "
+                             f"successivi a «{e.title}» ({fmt_years(*event_span(e))}), la serie «{s.name}» registra una variazione insolita "
+                             f"({shown}, z robusto {z:+.1f}). "
+                             + ("Il valore dell'anno dell'evento non è compreso nel confronto. " if after.index[0].year > e.start_year else "")
+                             + "La coincidenza temporale merita una verifica."),
                 caveats=[NOT_CAUSAL, _concurrent(pool, e, after.index[0].year, after.index[-1].year),
                          "Il valore è la versione attuale della serie (possibili revisioni)."],
                 reliability="medium" if level != "low" else "low", reliability_reasons=reasons,

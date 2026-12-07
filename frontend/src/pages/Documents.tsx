@@ -283,7 +283,7 @@ function ProposalsCard({ doc }: { doc: DocumentInfo }) {
               <li key={i} className="border-l border-ink-600 pl-2">
                 <p className="text-paper">{x.name} <span className="text-[11px] text-steel-500">{x.entity_type}</span></p>
                 {where(x)}
-                <div className="mt-1">{action(key('n', i), async () => {
+                <div className="mt-1">{x.existing_id ? <span className="text-xs text-steel-400">Già nel grafo</span> : action(key('n', i), async () => {
                   await api.createEntity({ name: x.name, entity_type: x.entity_type, description: `Dal documento «${doc.title}»: «${x.quote}»`, document_id: doc.id } as never);
                   return 'Aggiunta al grafo';
                 })}</div>
