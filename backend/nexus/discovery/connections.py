@@ -153,7 +153,8 @@ def _event_pair(db: Session, a: HistoricalEvent, b: HistoricalEvent, common_acto
             elements=[_event_el(first), _event_el(second)], period=period,
             evidence=[{"kind": "text", "label": f"Scheda «{second.title}»: cause e descrizione", "detail": "Il testo cita l'evento precedente.", "ref": {"event_id": second.id}}],
             source_ids=src_ids, score=3.0 + (1 if gap <= 10 else 0),
-            explanation=(f"La scheda di «{second.title}» menziona «{first.title}» tra cause o contesto, e il primo evento precede il secondo"
+            explanation=(f"La scheda di «{second.title}» ({fmt_years(s2, e2)}) menziona «{first.title}» ({fmt_years(s1, e1)}) tra cause o contesto. "
+                         f"In ordine cronologico «{first.title}» viene prima"
                          f"{' di ' + str(gap) + ' anni' if gap else ''}. È un collegamento dichiarato nel tuo archivio, non ancora una relazione documentata da una fonte."),
             caveats=[NOT_CAUSAL, "Il riferimento proviene dal testo inserito nell'archivio: va confermato con una fonte."],
             reliability=level, reliability_reasons=reasons,

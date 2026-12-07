@@ -372,7 +372,8 @@ class Runner:
                 out = self.ai("Elementi individuati (id: descrizione):\n" + json.dumps(items, ensure_ascii=False) +
                               f"\nDomanda: {self.s.query or '(discovery autonoma)'}\n"
                               "Scrivi {\"summary\": \"sintesi in italiano, max 8 frasi, che cita gli id tra parentesi quadre e "
-                              "distingue fatti, interpretazioni e ipotesi\", \"references\": [id usati]}", max_tokens=1200)
+                              "distingue fatti, interpretazioni e ipotesi; rispetta l'ordine cronologico indicato dagli anni tra parentesi, "
+                              "senza invertirlo\", \"references\": [id usati]}", max_tokens=1200)
                 if out:
                     data, res = out
                     refs = [r for r in data.get("references", []) if r in items]

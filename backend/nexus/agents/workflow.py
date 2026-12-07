@@ -19,6 +19,7 @@ database, rete o file.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections import Counter
 
@@ -60,6 +61,32 @@ class RateLimited(Exception):
     def __init__(self, message: str, retry_after: float):
         super().__init__(message)
         self.retry_after = retry_after
+
+
+MAX_PASSAGES = 16   # evidenze testuali per ricerca
+PER_DOC = 3         # passaggi massimi dallo stesso documento nella prima passata
+PASSAGE_CHARS = 1200
+_ART = re.compile(r"\b(?:art(?:icol[oi])?|article)\.?\s*(\d{1,3})", re.I)
+
+
+def link_article_sources(claims: list[dict], evidence: list[dict]) -> int:
+    """Se un'affermazione cita «articolo N», aggiunge l'evidenza che contiene il testo di quell'articolo (es. il Trattato)."""
+    defines: dict[str, list[str]] = {}
+    for e in evidence:
+        if e["kind"] != "passage":
+            continue
+        for m in re.finditer(r"(?im)^\s*(?:articolo|article|art\.)\s*(\d{1,3})\b", e["text"]):
+            defines.setdefault(m.group(1), []).append(e["id"])
+    added = 0
+    for c in claims:
+        ev = list(c.get("evidence") or [])
+        for n in dict.fromkeys(_ART.findall(c.get("text", ""))):
+            for eid in defines.get(n, [])[:1]:
+                if eid not in ev:
+                    ev.insert(0, eid)
+                    added += 1
+        c["evidence"] = ev
+    return added
 
 
 class StepLimitExceeded(Exception):
@@ -139,14 +166,32 @@ class Runner:
         seen_chunks: set[int] = set()
         scope = self._project_scope()
         doc_ids = self.run.options.get("document_ids") or (sorted(scope["document"]) if scope and scope["document"] else None)
+        per_doc: Counter = Counter()
+
+        def add(p, cap: int) -> None:
+            if p.chunk_id in seen_chunks or len(seen_chunks) >= MAX_PASSAGES or per_doc[p.document_id] >= cap:
+                return
+            seen_chunks.add(p.chunk_id)
+            per_doc[p.document_id] += 1
+            evidence.append({"kind": "passage", "label": f"{p.document_title}, {p.locator}".strip(", "), "text": p.text[:PASSAGE_CHARS],
+                             "ref": {"chunk_id": p.chunk_id, "document_id": p.document_id}, "source": p.source_label,
+                             "injection_flag": p.injection_flag})
+
+        # Prima passata: i passaggi migliori per ogni query, al massimo PER_DOC per documento (evita che un solo testo lungo
+        # occupi tutte le evidenze).
         for qq in plan["search_queries"]:
             passages, _ = research.retrieve(self.db, self.user, self.settings, qq, "hybrid", 6, doc_ids)
             for p in passages:
-                if p.chunk_id not in seen_chunks and len(seen_chunks) < 12:
-                    seen_chunks.add(p.chunk_id)
-                    evidence.append({"kind": "passage", "label": f"{p.document_title}, {p.locator}".strip(", "), "text": p.text[:1500],
-                                     "ref": {"chunk_id": p.chunk_id, "document_id": p.document_id}, "source": p.source_label,
-                                     "injection_flag": p.injection_flag})
+                add(p, PER_DOC)
+        # Copertura: ogni documento del progetto (o selezionato) non ancora rappresentato porta il suo passaggio più pertinente.
+        if doc_ids:
+            q_all = " ".join([self.run.question, *plan.get("search_queries", [])[1:3]])
+            for did in doc_ids:
+                if per_doc[did] or len(seen_chunks) >= MAX_PASSAGES:
+                    continue
+                passages, _ = research.retrieve(self.db, self.user, self.settings, q_all, "hybrid", 1, [did])
+                for p in (passages or self._best_chunk(did, q_all, plan.get("terms", [])))[:1]:
+                    add(p, PER_DOC)
         # Eventi: punteggio = numero di termini della domanda presenti in titolo/descrizione.
         tset = set(plan.get("terms", []))
         scored = []
@@ -192,6 +237,26 @@ class Runner:
                   summary=f"Evidenze raccolte: {counts.get('passage', 0)} passaggi, {counts.get('event', 0)} eventi, {counts.get('series', 0)} serie",
                   output={"counts": dict(counts)}, issues=issues)
         return evidence, issues
+
+    def _best_chunk(self, document_id: int, q: str, extra_terms: list[str]) -> list:
+        """Passaggio di un documento con più termini in comune con la domanda (anche zero: il primo), quando la ricerca
+        testuale non trova nulla — es. un trattato che non usa le parole della domanda."""
+        from ..core import library
+        from ..models import Document, DocumentChunk
+        from ..research.answer import Passage
+        from ..research.citations import format_citation
+
+        d = self.db.get(Document, document_id)
+        if d is None or d.owner_id not in library.visible_owner_ids(self.db, self.user):
+            return []
+        chunks = list(self.db.scalars(select(DocumentChunk).where(DocumentChunk.document_id == d.id).order_by(DocumentChunk.ordinal)))
+        if not chunks:
+            return []
+        qt = set(terms(q)) | set(extra_terms)
+        c = max(chunks, key=lambda c: (len(qt & set(terms(c.text))), -c.ordinal))
+        s = self.db.get(Source, d.source_id) if d.source_id else None
+        label = format_citation(s) if s else f"{d.title} [documento senza scheda bibliografica]"
+        return [Passage(c.id, d.id, d.title, c.page, c.locator, c.text, 0.0, c.injection_flag, label)]
 
     def _project_scope(self) -> dict[str, set[int]] | None:
         """Elementi collegati al progetto della ricerca (anche della Biblioteca); None se la ricerca non ha progetto."""
@@ -387,6 +452,82 @@ class Runner:
                   summary=f"Dossier locale: {len(claims)} affermazioni, {len(checks)} limiti dichiarati.")
         return result
 
+    def review_result(self, result: dict, evidence: list[dict], analyses: dict | None = None) -> None:
+        """Controlli finali del motore: documenti trascurati dalla sintesi, articoli citati dalla loro fonte e «dati mancanti»
+        che i documenti invece contengono."""
+        claims = result.setdefault("claims", [])
+        try:
+            restored = self._restore_uncovered(claims, evidence, analyses or {})
+            linked = link_article_sources(claims, evidence)
+            recheck = self._recheck_missing(claims, evidence)
+        except Exception as exc:  # noqa: BLE001 - i controlli finali non devono far fallire la ricerca
+            self.step("reviewer", status="failed", executor="local", summary="Controlli finali non riusciti.", error=str(exc))
+            return
+        notes = []
+        if restored:
+            notes.append(f"{restored} affermazioni degli agenti reintegrate perché la sintesi non citava alcuni documenti raccolti.")
+        linked = link_article_sources(claims, evidence)
+        recheck = self._recheck_missing(claims, evidence)
+        notes = []
+        if linked:
+            notes.append(f"{linked} citazioni di articoli collegate al testo che li contiene.")
+        if recheck:
+            notes.append(f"{recheck} «dati mancanti» riclassificati: i documenti del progetto sembrano contenerli (da verificare).")
+        if notes:
+            result["review"] = notes
+            self.step("reviewer", status="executed", executor="local", summary=" ".join(notes), output={"notes": notes})
+
+    def _restore_uncovered(self, claims: list[dict], evidence: list[dict], analyses: dict) -> int:
+        """Documenti tra le evidenze che la sintesi non cita: si riportano le affermazioni degli agenti che li usano."""
+        doc_of = {e["id"]: e["ref"].get("document_id") for e in evidence if e["kind"] == "passage"}
+        cited = {doc_of[i] for c in claims for i in c.get("evidence", []) if i in doc_of}
+        seen = {c["text"][:150] for c in claims}
+        added = 0
+        for role in ("historian", "economist"):
+            for c in analyses.get(role, []):
+                docs = {doc_of[i] for i in c.get("evidence", []) if i in doc_of}
+                if c.get("type") in ("documented_fact", "interpretation") and docs - cited and c["text"][:150] not in seen:
+                    claims.append(c)
+                    seen.add(c["text"][:150])
+                    cited |= docs
+                    added += 1
+        return added
+
+    def _recheck_missing(self, claims: list[dict], evidence: list[dict]) -> int:
+        from ..models import Document
+        from ..services import research
+
+        scope = self._project_scope()
+        doc_ids = self.run.options.get("document_ids") or (sorted(scope["document"]) if scope and scope["document"] else None)
+        if not doc_ids:
+            return 0
+        titles = {d.id: d.title for d in self.db.scalars(select(Document).where(Document.id.in_(doc_ids)))}
+        changed = 0
+        for c in claims:
+            if c.get("type") != "missing":
+                continue
+            ct = set(terms(c["text"]))
+            if not ct:
+                continue
+            hit = None
+            for did, title in titles.items():  # il documento nominato dal «dato mancante» è nel progetto?
+                tt = set(terms(title))
+                if len(ct & tt) >= 2 and len(ct & tt) / max(1, len(tt)) >= 0.5:
+                    hit = (did, title, "")
+                    break
+            if hit is None:
+                passages, _ = research.retrieve(self.db, self.user, self.settings, c["text"][:300], "hybrid", 3, doc_ids)
+                for p in passages:
+                    if len(ct & set(terms(p.text))) / len(ct) >= 0.6:
+                        hit = (p.document_id, p.document_title, p.locator)
+                        break
+            if hit:
+                c["type"] = "to_verify"
+                c["note"] = (f"Il documento «{hit[1]}»{', ' + hit[2] if hit[2] else ''} sembra contenere questa informazione: "
+                             "non è entrato tra le evidenze della ricerca. Da verificare.")
+                changed += 1
+        return changed
+
     def _validate_proposals(self, raw: object, ev_by_id: dict) -> tuple[list[dict], list[str]]:
         if not isinstance(raw, list):
             return [], []
@@ -454,6 +595,7 @@ def execute(db: Session, run: ResearchRun, user: User, settings: Settings, clien
             skeptic_claims, checks = r.skeptic(evidence, analyses)
             save("skeptic", {"claims": skeptic_claims, "checks": checks})
         run.result = r.synthesize(evidence, analyses, skeptic_claims, checks)
+        r.review_result(run.result, evidence, analyses)
         run.status = "awaiting_approval"
         run.error = None
     except RateLimited:

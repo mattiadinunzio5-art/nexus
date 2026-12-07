@@ -696,13 +696,30 @@ def document_table(db: Session, user: User, settings, document_id: int) -> DocTa
 # --- Da una ricerca della War Room ------------------------------------------------------------------
 
 
-CLAIM_LABEL = {"documented_fact": "Fatto documentato", "interpretation": "Interpretazione", "hypothesis": "Ipotesi", "estimate": "Stima", "missing": "Dato mancante"}
+CLAIM_LABEL = {"documented_fact": "Fatto documentato", "interpretation": "Interpretazione", "hypothesis": "Ipotesi", "estimate": "Stima", "missing": "Dato mancante",
+               "to_verify": "Da verificare"}
+_PRIMARY_TITLE = re.compile(r"\b(regolament|decision|direttiv|trattato|treaty|regulation|directive|hansard|oireachtas|resoconto|"
+                            r"gazzetta|official journal|celex|legge|decreto|statut|verbale|minutes|parliament|parlament|camera de)", re.I)
+
+
+def classify_evidence(src) -> str:
+    """Classificazione automatica di una fonte non classificata: atti, testi normativi e resoconti d'epoca → primaria;
+    libri, articoli, capitoli, pagine web → secondaria; altrimenti "" (non deciso)."""
+    if src.source_type in ("archive", "dataset"):
+        return "primary"
+    if _PRIMARY_TITLE.search(src.title or ""):
+        return "primary"
+    if src.source_type in ("book", "article", "chapter", "web"):
+        return "secondary"
+    return ""
 
 
 def _mode_line(run) -> str:
     if run.mode != "ai":
         return "- Modalità: motore locale, senza modelli AI"
-    name = run.provider + (", " + run.model if run.model else "")
+    used = list(dict.fromkeys(f"{s.provider}, {s.model}" if s.model else s.provider
+                              for s in run.steps if s.executor == "ai" and s.status == "executed" and s.provider))
+    name = "; ".join(used) if used else run.provider + (", " + run.model if run.model else "")
     ok = sum(1 for s in run.steps if s.executor == "ai" and s.status == "executed")
     ko = sum(1 for s in run.steps if s.executor == "ai" and s.status == "failed")
     if ko and not ok:
@@ -737,7 +754,7 @@ def _conclusions(res: dict, claims: list[dict], cite) -> str:
         return str(res["conclusions"])
     keep = [c for c in claims if c.get("type") == "documented_fact" and c.get("support", "strong") in ("strong", "partial")][:5]
     lines = [f"- {c['text']} {cite(c.get('evidence', []))}".rstrip() for c in keep]
-    missing = sum(1 for c in claims if c.get("type") == "missing")
+    missing = sum(1 for c in claims if c.get("type") in ("missing", "to_verify"))
     if missing:
         lines.append(f"- Restano {missing} dati mancanti, elencati nei Limiti.")
     if not lines:
@@ -760,15 +777,24 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Re
             if d and d.source_id:
                 source_of[e["id"]] = d.source_id
 
+    def where(e: dict) -> str:
+        """Collocazione nel documento: l'articolo se il passaggio lo contiene, altrimenti la posizione registrata da NEXUS."""
+        m = re.search(r"(?im)^\s*(articolo|article|art\.)\s*(\d{1,3})\b", e.get("text", ""))
+        if m:
+            return f"art. {m.group(2)}"
+        label = e.get("label", "")
+        return label.rsplit(", ", 1)[1] if ", " in label else ""
+
     def cite(ids) -> str:
         parts = []
         for i in ids:
             key = i if isinstance(i, str) else next((k for k, e in ev.items() if e["ref"].get("chunk_id") == i), None)
             if key in source_of:
-                parts.append(f"[@{source_of[key]}]")
+                loc = where(ev[key])
+                parts.append(f"[@{source_of[key]}{', ' + loc if loc else ''}]")
             elif key in ev:
                 parts.append(f"({ev[key]['label']})")
-        return " ".join(parts)
+        return " ".join(dict.fromkeys(parts))  # stessa fonte e collocazione una sola volta
 
     res = run.result
     claims = res.get("claims", [])
@@ -788,12 +814,27 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Re
             f"- Approvata dall'utente il {run.decided_at:%d/%m/%Y}" if run.decided_at else "- Approvazione: n.d.",
         ]),
         "analysis": "\n\n".join(f"[{CLAIM_LABEL.get(c['type'], c['type'])}] {c['text']} {cite(c.get('evidence', []))}".strip()
-                                for c in claims if c["type"] != "missing"),
+                                for c in claims if c["type"] not in ("missing", "to_verify")),
         "evidence": "\n".join(f"- {e['id']}: {e['label']} — {e['source']}" + (f" {cite([e['id']])}" if e["id"] in source_of else "") for e in run.evidence),
         "counterarguments": "\n".join(f"- {x}" for x in res.get("limitations", [])),
         "conclusions": _conclusions(res, claims, cite),
-        "limitations": "\n".join(f"- [Dato mancante] {c['text']}" for c in claims if c["type"] == "missing"),
+        "limitations": "\n".join([f"- [Dato mancante] {c['text']}" for c in claims if c["type"] == "missing"] +
+                                  [f"- [Da verificare] {c['text']} — {c.get('note', '')}".rstrip(" —") for c in claims if c["type"] == "to_verify"]),
     }
+    classified = []
+    for sid in dict.fromkeys(source_of.values()):
+        src = db.get(Source, sid)
+        if src is not None and src.owner_id == user.id and not src.evidence_class:
+            cls = classify_evidence(src)
+            if cls:
+                src.evidence_class = cls
+                classified.append(f"«{src.title[:60]}»: {'primaria' if cls == 'primary' else 'secondaria'}")
+    if classified:
+        body["methodology"] += ("\n- Fonti classificate automaticamente da NEXUS (atti e resoconti d'epoca = primarie; studi e pagine "
+                                "divulgative = secondarie; modificabili nella scheda): " + "; ".join(classified))
+    review = run.result.get("review") or []
+    if review:
+        body["methodology"] += "\n- Controlli finali del motore: " + " ".join(review)
     embeds, sim_note = _run_figures(db, user, run, settings)
     if sim_note:
         body["methodology"] += "\n" + sim_note
@@ -860,7 +901,7 @@ def _run_figures(db: Session, user: User, run, settings) -> tuple[dict, str]:
 
 
 _NUM = re.compile(r"\d+(?:[.,]\d+)*")
-_CITE = re.compile(r"\[@\d+\]")
+_CITE = re.compile(r"\[@\d+(?:, [^\]]+)?\]")
 
 
 def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> list[str]:
@@ -881,7 +922,7 @@ def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> l
     notes = []
     system = ("Sei il redattore di NEXUS, piattaforma di ricerca in storia economica. Scrivi in italiano accademico chiaro. "
               "Usa SOLO le informazioni del testo fornito: niente fatti, nomi, date o cifre nuove. Mantieni ESATTAMENTE ogni marcatore "
-              "di citazione nella forma [@123] accanto alla frase che sostiene, e non aggiungerne altri. Distingui fatti, interpretazioni e "
+              "di citazione nella forma [@123] o [@123, art. 4] accanto alla frase che sostiene, e non aggiungerne altri. Distingui fatti, interpretazioni e "
               "ipotesi come nel testo. Rispondi solo con il testo della sezione, senza titoli.")
     plan = [("analysis", "Riscrivi questa analisi in paragrafi scorrevoli, raggruppando i punti per tema.", 2500),
             ("conclusions", "Riscrivi queste conclusioni in un paragrafo che risponda alla domanda di ricerca.", 1200)]

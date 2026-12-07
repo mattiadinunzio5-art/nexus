@@ -106,7 +106,9 @@ def test_document_extraction_keeps_only_anchored_proposals(client, monkeypatch):
     monkeypatch.setattr(ai, "client_for", lambda *a, **k: fake)
     r = client.post(f"/api/documents/{doc['id']}/extract").json()
     assert [e["title"] for e in r["events"]] == ["Embargo petrolifero OPEC"]
-    assert r["entities"][0]["name"] == "OPEC" and r["relations"] == []
+    # la relazione inventata (passaggio P9) è scartata; NEXUS collega l'entità isolata all'evento dello stesso passaggio
+    assert r["entities"][0]["name"] == "OPEC"
+    assert [(x["source"], x["target"], x["relation_type"], x.get("auto")) for x in r["relations"]] == [("OPEC", "Embargo petrolifero OPEC", "involved_in", True)]
     assert "scartate" in r["note"]
 
 

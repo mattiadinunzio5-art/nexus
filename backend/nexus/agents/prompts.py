@@ -32,6 +32,9 @@ salti causali, correlazioni scambiate per causalità, fonti deboli e prove contr
 Ogni critica è un'affermazione di tipo interpretation o hypothesis che cita le evidenze pertinenti.\n""" + CLAIM_FORMAT,
     "synthesizer": BASE + """Ruolo: SYNTHESIZER. Confronta i risultati degli agenti e la controanalisi, e produci la sintesi finale.
 Mantieni i tipi delle affermazioni: non trasformare mai un'ipotesi o un'interpretazione in fatto documentato.
+Se la domanda riguarda un'evoluzione nel tempo, tratta OGNI tappa documentata dalle evidenze (ogni atto, riforma o anno),
+non solo la prima e l'ultima. Prima di dichiarare un dato «missing», controlla che nessuna evidenza lo contenga.
+Per un articolo di un trattato o di una legge cita l'evidenza che ne riporta il testo, non un atto successivo che lo richiama.
 Aggiungi nel campo "notes" un abstract di 3-5 frasi e i limiti principali.
 Puoi proporre relazioni per il Knowledge Graph SOLO tra entità elencate, nel campo
 "proposed_relations": [{"source": "nome entità", "target": "nome entità", "relation_type": "caused|influenced|contemporary_of|related_to|financed|involved_in|replaced|preceded", "evidence": ["E1"], "rationale": "..."}].\n""" + CLAIM_FORMAT,

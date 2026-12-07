@@ -165,6 +165,29 @@ _YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b")
 EXTRACT_BATCH_CHARS = 4000
 
 
+def _link_same_passage(out: dict) -> int:
+    """Entità senza relazioni proposte → «involved_in» verso gli eventi proposti dallo stesso passaggio.
+
+    Il legame è documentato dalla stessa frase di prova dell'entità; serve a non lasciare nodi isolati nel grafo.
+    """
+    def key(x: str) -> str:
+        return _norm(x)
+
+    connected = {key(r["source"]) for r in out["relations"]} | {key(r["target"]) for r in out["relations"]}
+    added = 0
+    for en in out["entities"]:
+        if key(en["name"]) in connected:
+            continue
+        for ev in out["events"]:
+            if ev["chunk_id"] == en["chunk_id"]:
+                out["relations"].append({"source": en["name"], "target": ev["title"], "relation_type": "involved_in",
+                                         "quote": en["quote"], "chunk_id": en["chunk_id"], "locator": en["locator"], "auto": True})
+                connected.add(key(en["name"]))
+                added += 1
+                break
+    return added
+
+
 def extract_from_document(db: Session, user: User, settings: Settings, document_id: int) -> dict:
     from .documents import get_document
 
@@ -205,7 +228,9 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
             '{"events": [{"title": "...", "start_year": 1973, "end_year": null, "countries": ["..."], "description": "una frase", "evidence": "P1", "quote": "frase copiata ALLA LETTERA"}],\n'
             ' "entities": [{"name": "...", "entity_type": "' + "|".join(t for t in ENTITY_TYPES if t != "event") + '", "evidence": "P2", "quote": "..."}],\n'
             ' "relations": [{"source": "nome entità o titolo evento", "target": "...", "relation_type": "' + "|".join(RELATION_TYPES) + '", "evidence": "P3", "quote": "..."}]}\n'
-            "Massimo 4 eventi, 6 entità, 4 relazioni. Titoli in italiano. Citazioni brevi (una frase).\n\n" + block
+            "Massimo 4 eventi, 6 entità, 4 relazioni. Titoli in italiano. Citazioni brevi (una frase). "
+            "Nelle relazioni usa esattamente i nomi delle entità e i titoli degli eventi che proponi, e collega ogni entità "
+            "ad almeno un altro elemento quando il passaggio lo permette.\n\n" + block
         )
         part = None
         for _ in range(2):  # una risposta con JSON incompleto si richiede una volta
@@ -260,6 +285,7 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
             continue
         out["relations"].append({"source": str(it["source"])[:200], "target": str(it["target"])[:200], "relation_type": it["relation_type"],
                                  "quote": str(it["quote"]).strip(), "chunk_id": c.id, "locator": c.locator})
+    linked = _link_same_passage(out)
     conflicts = _event_conflicts(db, user, out["events"])
     activity.record(db, user=user, actor="ai", action="documents.extract", entity_type="document", entity_id=doc.id,
                     summary=f"Proposte AI da «{doc.title[:60]}»: {len(out['events'])} eventi, {len(out['entities'])} entità, {len(out['relations'])} relazioni")
@@ -268,6 +294,9 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
             "Gli eventi aggiunti restano «da verificare».")
     if dropped:
         note += f" {dropped} proposte scartate perché il passaggio citato non si ritrova nel documento o i dati non erano validi."
+    if linked:
+        note += (f" {linked} relazioni «coinvolto in» sono state aggiunte da NEXUS tra entità ed eventi citati nello stesso passaggio "
+                 "(stessa frase di prova), per non lasciare entità isolate nel grafo.")
     if conflicts:
         note += (f" {conflicts} eventi proposti sono in conflitto con eventi già in archivio (stesso fatto, anno diverso): "
                  "sono segnati e non vanno aggiunti senza controllare la fonte.")
