@@ -137,7 +137,7 @@ def test_report_from_approved_research_run(client):
     rep = client.post(f"/api/reports/from-run/{run['id']}").json()
     body = {x["key"]: x["body"] for x in rep["sections"]}
     assert rep["origin"] == f"research_run:{run['id']}" and rep["contains_ai_text"] is False
-    assert f"[@{s['id']}, § 1–1]" in body["analysis"] and "[Fatto documentato]" in body["analysis"]  # con la collocazione nel documento
+    assert f"[@{s['id']}, § 1]" in body["analysis"] and "[Fatto documentato]" in body["analysis"]  # con la collocazione nel documento
     assert "motore locale" in body["methodology"]
     assert client.get(f"/api/reports/{rep['id']}/check").json()["invalid_citations"] == []
 

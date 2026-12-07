@@ -145,14 +145,17 @@ def _event_conflicts(db: Session, user: User, events: list[dict]) -> int:
     existing = db.execute(select(HistoricalEvent.title, HistoricalEvent.start_year).where(HistoricalEvent.owner_id.in_(owners)).limit(5000)).all()
 
     def words(t: str) -> set[str]:
-        return {w for w in _norm(t).split() if len(w) > 3}
+        # Le parole generiche («crisi», «crash», «trattato»…) non bastano a dire che è lo stesso fatto.
+        return {w for w in re.findall(r"\w+", _norm(t)) if len(w) > 3 and not w.isdigit()} - _GENERIC
 
     n = 0
     for ev in events:
         mine = words(ev["title"])
         for title, year in existing:
             other = words(title or "")
-            if mine and other and len(mine & other) / len(mine | other) >= 0.5 and year is not None and year != ev["start_year"]:
+            shared = mine & other
+            if (len(shared) >= 2 and len(shared) / len(mine | other) >= 0.6 and year is not None
+                    and year != ev["start_year"]):
                 ev["conflict"] = f"Simile a «{title}» ({year}) già in archivio: anno diverso, controlla la fonte."
                 n += 1
                 break
@@ -162,7 +165,82 @@ def _event_conflicts(db: Session, user: User, events: list[dict]) -> int:
 # --- 3. Proposte da un documento --------------------------------------------------------------
 
 _YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b")
+_MONTHS = ("gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre|"
+           "january|february|march|april|may|june|july|august|september|october|november|december")
+_FULL_DATE = re.compile(r"\b\d{1,2}(?:º|°)?\s+(?:" + _MONTHS + r")\s+(?:1[5-9]\d\d|20\d\d)\b|\b\d{1,2}[./]\d{1,2}[./](?:1[5-9]|20)\d\d\b", re.IGNORECASE)
 EXTRACT_BATCH_CHARS = 4000
+EXTRACT_MAX_CHARS = 20000
+_GENERIC = {"crisi", "trattato", "accordo", "legge", "firma", "nascita", "inizio", "fine", "riforma", "piano", "programma",
+            "decisione", "regolamento", "crash", "market", "stock", "della", "delle", "degli", "dello", "anno", "anni",
+            "pubblicazione", "assemblea", "generale", "conferenza", "riunione", "governo", "politica", "economica"}
+
+
+def _listy(text: str) -> bool:
+    """Passaggio fatto soprattutto di voci brevi senza frasi (elenchi, riquadri di navigazione, indici).
+
+    I segmenti salvati hanno le righe unite da spazi: oltre alle righe si guarda la densità di punti fermi
+    (la prosa ne ha uno ogni 15–30 parole) e la quota di parole con l'iniziale maiuscola (alta nei titoli in fila)."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) >= 4:
+        short = sum(1 for ln in lines if len(ln) < 70 and not ln.rstrip().endswith((".", ";", ":")))
+        if short / len(lines) > 0.6:
+            return True
+    words = text.split()
+    if len(words) < 25:
+        return False
+    stops = len(re.findall(r"[.!?;](?:\s|$)", text))
+    caps = sum(1 for w in words if w[:1].isupper()) / len(words)
+    return stops / len(words) < 1 / 45 and caps > 0.3
+
+
+def _chunk_score(text: str) -> float:
+    if _listy(text):
+        return -1.0
+    return 3 * len(_FULL_DATE.findall(text)) + len(set(_YEAR.findall(text))) + min(len(text), 1200) / 1200
+
+
+def _pick_chunks(chunks: list, budget: int) -> list:
+    """I passaggi migliori di ogni fascia del documento, entro il budget di caratteri, in ordine di lettura."""
+    if sum(len(c.text) for c in chunks) <= budget:
+        return [c for c in chunks if not _listy(c.text)] or list(chunks)
+    bands = max(1, min(8, len(chunks) // 6))
+    per_band = budget // bands
+    picked = []
+    for b in range(bands):
+        band = chunks[b * len(chunks) // bands:(b + 1) * len(chunks) // bands]
+        size = 0
+        for c in sorted(band, key=lambda c: (-_chunk_score(c.text), c.ordinal)):
+            if _chunk_score(c.text) <= 0 or size + len(c.text) > per_band:
+                continue
+            picked.append(c)
+            size += len(c.text)
+    return sorted(picked, key=lambda c: c.ordinal) or chunks[:max(1, budget // 1200)]
+
+
+def _title_words(t: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", _norm(t)) if len(w) > 3 and not w.isdigit()}
+
+
+def _same_event(a: dict, b: dict) -> bool:
+    """Due proposte sullo stesso fatto: stessa frase di prova, o titoli molto simili con anni vicini."""
+    if _norm(a["quote"]) == _norm(b["quote"]):
+        return True
+    wa, wb = _title_words(a["title"]), _title_words(b["title"])
+    if not wa or not wb or abs(a["start_year"] - b["start_year"]) > 1:
+        return False
+    return len(wa & wb) / len(wa | wb) >= 0.5 or (len(wa & wb - _GENERIC) >= 2)
+
+
+def _year_supported(y: int, quote: str, chunk_text: str) -> bool:
+    """L'anno proposto si legge nella citazione o accanto a essa nel passaggio (entro ~300 caratteri)."""
+    if str(y) in quote:
+        return True
+    i = _norm(chunk_text).find(_norm(quote))
+    near = _norm(chunk_text)[max(0, i - 300): i + len(quote) + 300] if i >= 0 else ""
+    return str(y) in near
+
+
+_TRUNC = re.compile(r"\b(?:del|dal|nel|al|of|in)\s+\d{1,3}$", re.IGNORECASE)
 
 
 def _reuse_existing_entities(db: Session, user: User, out: dict) -> int:
@@ -214,17 +292,12 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
     chunks = list(db.scalars(select(DocumentChunk).where(DocumentChunk.document_id == doc.id).order_by(DocumentChunk.ordinal)))
     if not chunks:
         raise ValidationFailedError("Il documento non contiene testo estratto.")
-    # Prima i passaggi con date, poi gli altri, fino a ~12.000 caratteri, divisi in parti da ~4.000: i fornitori
-    # gratuiti rifiutano le richieste lunghe (HTTP 413) e tagliano le risposte troppo lunghe. Ogni parte è una
-    # richiesta a sé: se una fallisce, le altre restano valide.
-    ranked = sorted(chunks, key=lambda c: (-len(_YEAR.findall(c.text)), c.ordinal))
-    picked, size = [], 0
-    for c in ranked:
-        if size + len(c.text) > 12000:
-            continue
-        picked.append(c)
-        size += len(c.text)
-    picked.sort(key=lambda c: c.ordinal)
+    # Si scelgono i passaggi più ricchi di fatti datati (date complete, anni, frasi vere), saltando elenchi e riquadri
+    # di navigazione, fino a ~EXTRACT_MAX_CHARS caratteri divisi in parti da ~4.000: i fornitori gratuiti rifiutano
+    # le richieste lunghe (HTTP 413). Nei documenti lunghi la scelta copre tutto il testo (non solo l'inizio): il
+    # documento è diviso in fasce e da ogni fascia si prendono i passaggi migliori.
+    picked = _pick_chunks(chunks, EXTRACT_MAX_CHARS)
+    skipped_list = sum(1 for c in chunks if _listy(c.text))
     ev = {f"P{i}": c for i, c in enumerate(picked, start=1)}
     batches, cur, cur_size = [], [], 0
     for k, c in ev.items():
@@ -241,10 +314,15 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
         block = "\n".join(wrap_untrusted(k, ev[k].locator or f"segmento {ev[k].ordinal}", ev[k].text) for k in keys)
         prompt = (
             "Dai passaggi seguenti proponi elementi per l'archivio storico dell'utente. Solo ciò che i passaggi affermano esplicitamente.\n"
-            '{"events": [{"title": "...", "start_year": 1973, "end_year": null, "countries": ["..."], "description": "una frase", "evidence": "P1", "quote": "frase copiata ALLA LETTERA"}],\n'
+            '{"events": [{"title": "...", "start_year": 1973, "start_month": 9, "start_day": 13, "end_year": null, "countries": ["..."], "description": "una frase", "evidence": "P1", "quote": "frase copiata ALLA LETTERA"}],\n'
             ' "entities": [{"name": "...", "entity_type": "' + "|".join(t for t in ENTITY_TYPES if t != "event") + '", "evidence": "P2", "quote": "..."}],\n'
             ' "relations": [{"source": "nome entità o titolo evento", "target": "...", "relation_type": "' + "|".join(RELATION_TYPES) + '", "evidence": "P3", "quote": "..."}]}\n'
             "Massimo 4 eventi, 6 entità, 4 relazioni. Titoli in italiano. Citazioni brevi (una frase). "
+            "Un evento è un fatto con data che il passaggio DESCRIVE in una frase (chi fece che cosa): non usare voci di "
+            "elenchi, indici, riquadri di navigazione o titoli di altre voci. Il titolo nomina il fatto e chi lo compie "
+            "(es. «Riallineamento della lira nello SME», non «Firma a Lussemburgo»). L'anno deve comparire nella frase "
+            "citata o subito accanto; mese e giorno solo se il passaggio li indica, altrimenti null. Non proporre due "
+            "volte lo stesso fatto. "
             "Nelle relazioni usa esattamente i nomi delle entità e i titoli degli eventi che proponi, e collega ogni entità "
             "ad almeno un altro elemento quando il passaggio lo permette.\n\n" + block
         )
@@ -272,21 +350,39 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
         return c if c is not None and len(q) >= 8 and _norm(q) in _norm(c.text) else None
 
     out: dict[str, list] = {"events": [], "entities": [], "relations": []}
-    dropped = 0
-    for it in (data.get("events") or [])[:12]:
+    dropped = weak = wrong_year = dup_events = 0
+    for it in (data.get("events") or [])[:24]:
         c = anchor(it) if isinstance(it, dict) else None
         try:
             y = int(it.get("start_year")) if c else None
             ye = int(it["end_year"]) if c and it.get("end_year") not in (None, "") else None
         except (TypeError, ValueError):
             y = None
+        title = re.sub(r"\s+", " ", str(it.get("title", "") if isinstance(it, dict) else "")).strip()[:300]
         if c is None or y is None or not (-3000 <= y <= 2100) or (ye is not None and ye < y):
             dropped += 1
             continue
-        out["events"].append({"title": str(it.get("title", ""))[:300], "start_year": y, "end_year": ye,
-                              "countries": [str(x)[:120] for x in (it.get("countries") or [])][:10],
-                              "description": str(it.get("description", ""))[:1000], "quote": str(it["quote"]).strip(),
-                              "chunk_id": c.id, "locator": c.locator})
+        if len(title.split()) < 3 or _TRUNC.search(title):
+            weak += 1
+            continue
+        if not _year_supported(y, str(it["quote"]), c.text) or (ye is not None and not _year_supported(ye, str(it["quote"]), c.text)):
+            wrong_year += 1
+            continue
+        try:
+            m = int(it["start_month"]) if it.get("start_month") not in (None, "") else None
+            d = int(it["start_day"]) if m and it.get("start_day") not in (None, "") else None
+        except (TypeError, ValueError):
+            m = d = None
+        m = m if m and 1 <= m <= 12 else None
+        d = d if m and d and 1 <= d <= 31 else None
+        cand = {"title": title, "start_year": y, "start_month": m, "start_day": d, "end_year": ye,
+                "countries": [str(x)[:120] for x in (it.get("countries") or [])][:10],
+                "description": str(it.get("description", ""))[:1000], "quote": str(it["quote"]).strip(),
+                "chunk_id": c.id, "locator": c.locator}
+        if any(_same_event(cand, o) for o in out["events"]):
+            dup_events += 1
+            continue
+        out["events"].append(cand)
     for it in (data.get("entities") or [])[:18]:
         c = anchor(it) if isinstance(it, dict) else None
         if c is None or it.get("entity_type") not in ENTITY_TYPES or it.get("entity_type") == "event" or not str(it.get("name", "")).strip():
@@ -311,6 +407,16 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
             "Gli eventi aggiunti restano «da verificare».")
     if dropped:
         note += f" {dropped} proposte scartate perché il passaggio citato non si ritrova nel documento o i dati non erano validi."
+    if wrong_year:
+        note += f" {wrong_year} eventi scartati perché l'anno proposto non compare nella frase citata né accanto."
+    if weak:
+        note += f" {weak} eventi scartati perché il titolo era troppo generico o troncato."
+    if dup_events:
+        note += f" {dup_events} doppioni dello stesso fatto riuniti."
+    unread = len(chunks) - len(picked) - skipped_list
+    if unread > 0:
+        note += (f" Documento lungo: letti {len(picked)} passaggi su {len(chunks)}, scelti in tutto il testo tra quelli con più "
+                 f"date; {skipped_list} passaggi erano elenchi o indici e sono stati saltati.")
     if reused:
         note += (f" {reused} entità esistono già nel grafo (stesso nome o alias): sono indicate con il nome già in uso, così le "
                  "relazioni si collegano a quelle invece di creare doppioni.")

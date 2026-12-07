@@ -63,11 +63,87 @@ class RateLimited(Exception):
         self.retry_after = retry_after
 
 
-MAX_PASSAGES = 16   # evidenze testuali per ricerca
-COVERAGE_EXTRA = 6  # posti in più riservati ai documenti del progetto non ancora rappresentati
-PER_DOC = 3         # passaggi massimi dallo stesso documento nella prima passata
+MAX_PASSAGES = 24   # evidenze testuali per ricerca
+COVERAGE_EXTRA = 8  # posti in più riservati ai documenti del progetto non ancora rappresentati
+PER_DOC = 4         # passaggi massimi dallo stesso documento nella prima passata
 PASSAGE_CHARS = 1200
+COMPACT_CHARS = 450  # evidenze abbreviate per controanalisi e sintesi (le affermazioni sono già state estratte per tappa)
+MAX_STAGES = 10
+_YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b")
 _ART = re.compile(r"\b(?:art(?:icol[oi])?|article)\.?\s*(\d{1,3})", re.I)
+WINDOW_VALUES = 36  # valori della serie riportati per la finestra della domanda
+_SPECIFIC = re.compile(r"\d")
+CLASS_IT = {"primary": "fonte primaria", "secondary": "fonte secondaria"}
+
+
+def question_window(text: str) -> tuple[int, int] | None:
+    """Anni nominati dalla domanda (± 1): la finestra in cui leggere le serie, non la loro media su tutto il periodo."""
+    ys = [int(y) for y in _YEAR.findall(text or "")]
+    return (min(ys) - 1, max(ys) + 1) if ys else None
+
+
+def fmt_num(x) -> str:
+    """Cifre ragionevoli: 4 cifre significative, senza zeri inutili (niente «5,1833%»)."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return str(x)
+    if v == 0 or abs(v) >= 1000:
+        return f"{round(v, 1):g}" if abs(v) < 1e7 else f"{v:.4g}"
+    return f"{v:.4g}"
+
+
+def _words(t: str) -> set[str]:
+    return {w for w in terms(t) if len(w) > 3}
+
+
+def dedupe_claims(claims: list[dict]) -> int:
+    """Affermazioni quasi uguali (≥ 70% di parole in comune, stesso tipo): resta la prima, con le evidenze unite."""
+    out, removed = [], 0
+    for c in claims:
+        w = _words(c.get("text", ""))
+        twin = next((o for o in out if o.get("type") == c.get("type") and w and (ow := _words(o.get("text", "")))
+                     and len(w & ow) / len(w | ow) >= 0.7), None)
+        if twin is not None:
+            twin["evidence"] = list(dict.fromkeys(list(twin.get("evidence", [])) + list(c.get("evidence", []))))
+            removed += 1
+            continue
+        out.append(c)
+    claims[:] = out
+    return removed
+
+
+def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
+    """Le fonti primarie vanno citate per prime; un dato puntuale (cifra o data) che poggia SOLO su fonti secondarie,
+    quando il progetto ha fonti primarie, diventa «da verificare» sulla primaria (es. una data presa da un'enciclopedia)."""
+    cls = {e["id"]: e.get("source_class", "") for e in evidence}
+    has_primary = any(v == "primary" for v in cls.values())
+    flagged = 0
+    for c in claims:
+        ev = list(c.get("evidence", []))
+        ev.sort(key=lambda i: {"primary": 0, "": 1, "secondary": 2}.get(cls.get(i, ""), 1))
+        c["evidence"] = ev
+        passages = [i for i in ev if i in cls and evidence_kind(evidence, i) == "passage"]
+        if (has_primary and c.get("type") == "documented_fact" and passages and all(cls[i] == "secondary" for i in passages)
+                and _SPECIFIC.search(c.get("text", ""))):
+            c["type"] = "to_verify"
+            c["note"] = ("Dato puntuale sostenuto solo da fonti secondarie: va controllato sulle fonti primarie del progetto "
+                         "prima di presentarlo come fatto. " + str(c.get("note", ""))).strip()
+            flagged += 1
+    return flagged
+
+
+def evidence_kind(evidence: list[dict], eid: str) -> str:
+    return next((e["kind"] for e in evidence if e["id"] == eid), "")
+
+
+def _title_year(title: str) -> int | None:
+    """Anno di un documento dal titolo: prima quello tra parentesi, poi il primo plausibile (non un numero d'atto come 2052/88)."""
+    m = re.search(r"\((1[5-9]\d\d|20[0-3]\d)\)", title)
+    if m:
+        return int(m.group(1))
+    years = [int(y) for y in _YEAR.findall(title) if int(y) <= 2035]
+    return years[0] if years else None
 
 
 def link_article_sources(claims: list[dict], evidence: list[dict]) -> int:
@@ -168,6 +244,17 @@ class Runner:
         scope = self._project_scope()
         doc_ids = self.run.options.get("document_ids") or (sorted(scope["document"]) if scope and scope["document"] else None)
         per_doc: Counter = Counter()
+        doc_class: dict[int, str] = {}
+
+        def source_class(document_id: int) -> str:
+            if document_id not in doc_class:
+                from ..models import Document
+                from ..services.studio import classify_evidence
+
+                d = self.db.get(Document, document_id)
+                src = self.db.get(Source, d.source_id) if d is not None and d.source_id else None
+                doc_class[document_id] = (src.evidence_class or classify_evidence(src)) if src is not None else ""
+            return doc_class[document_id]
 
         def add(p, cap: int, total: int = MAX_PASSAGES) -> None:
             if p.chunk_id in seen_chunks or len(seen_chunks) >= total or per_doc[p.document_id] >= cap:
@@ -175,6 +262,7 @@ class Runner:
             seen_chunks.add(p.chunk_id)
             per_doc[p.document_id] += 1
             evidence.append({"kind": "passage", "label": f"{p.document_title}, {p.locator}".strip(", "), "text": p.text[:PASSAGE_CHARS],
+                             "doc_title": p.document_title, "source_class": source_class(p.document_id),
                              "ref": {"chunk_id": p.chunk_id, "document_id": p.document_id}, "source": p.source_label,
                              "injection_flag": p.injection_flag})
 
@@ -190,9 +278,13 @@ class Runner:
             for did in doc_ids:
                 if per_doc[did] or len(seen_chunks) >= MAX_PASSAGES + COVERAGE_EXTRA:
                     continue
-                passages, _ = research.retrieve(self.db, self.user, self.settings, q_all, "hybrid", 1, [did])
-                for p in (passages or self._best_chunk(did, q_all, plan.get("terms", [])))[:1]:
+                passages, _ = research.retrieve(self.db, self.user, self.settings, q_all, "hybrid", 2, [did])
+                for p in (passages or self._best_chunk(did, q_all, plan.get("terms", [])))[:2]:
                     add(p, PER_DOC, MAX_PASSAGES + COVERAGE_EXTRA)
+        # Tabelle: righe con numeri che nominano i concetti della domanda (importi, quote), che la ricerca a parole perde.
+        q_rows = " ".join([self.run.question, *plan.get("sub_questions", [])[:3]])
+        for p in research.expand_rows(self.db, self.user, q_rows, [], doc_ids or sorted({e["ref"]["document_id"] for e in evidence if e["kind"] == "passage"}), 4)[-4:]:
+            add(p, PER_DOC + 2, MAX_PASSAGES + COVERAGE_EXTRA + 4)
         # Eventi: punteggio = numero di termini della domanda presenti in titolo/descrizione.
         tset = set(plan.get("terms", []))
         scored = []
@@ -218,7 +310,9 @@ class Runner:
             se_q = select(Series).where(Series.id.in_(scope["series"] or {-1}))
         candidates = list(self.db.scalars(se_q))
         chosen = [s for s in candidates if s.id in ids]
-        if not ids:
+        if not ids and scope is not None and scope["series"]:
+            chosen = candidates[:6]  # le serie scelte per il progetto entrano tutte
+        elif not ids:
             cats = {c for c, words in CATEGORY_TERMS.items() if tset & words}
             countries = {COUNTRY_TERMS[t] for t in tset if t in COUNTRY_TERMS}
 
@@ -228,8 +322,9 @@ class Runner:
                 return topical and (not countries or any(c in name for c in countries))
 
             chosen = [s for s in candidates if relevant(s)][:4]
+        window = question_window(" ".join([self.run.question, *plan.get("sub_questions", [])]))
         for s in chosen:
-            evidence.append(self._series_evidence(s))
+            evidence.append(self._series_evidence(s, window))
         for i, ev in enumerate(evidence, start=1):
             ev["id"] = f"E{i}"
         counts = Counter(e["kind"] for e in evidence)
@@ -273,13 +368,14 @@ class Runner:
         scope["series"] = set(self.db.scalars(select(Series.id).where(Series.id.in_(scope["series"] or {-1}), Series.owner_id.in_(owners))))
         return scope
 
-    def _series_evidence(self, s: Series) -> dict:
+    def _series_evidence(self, s: Series, window: tuple[int, int] | None = None) -> dict:
         inp = analytics.SeriesInput(s.id, s.name, s.frequency, s.unit, [(o.date, o.value) for o in s.observations])
         try:
             a = analytics.analyze(inp, [], level_metrics=s.category in {"stocks", "indices", "commodities", "precious_metals", "fx", "crypto", "gdp"})
             sm = a["summary"]
             parts = [f"{s.name} [{s.unit}, freq. {s.frequency}]: periodo {sm['first_date']} → {sm['last_date']}, {sm['valid']} valori, {sm['missing']} mancanti",
-                     f"primo valore {sm['first_value']}, ultimo {sm['last_value']}, min {sm['min']}, max {sm['max']}, media {round(sm['mean'], 4)}"]
+                     f"primo valore {fmt_num(sm['first_value'])}, ultimo {fmt_num(sm['last_value'])}, min {fmt_num(sm['min'])}, "
+                     f"max {fmt_num(sm['max'])}, media {fmt_num(sm['mean'])}"]
             if "returns" in a:
                 r = a["returns"]
                 parts.append(f"variazione totale {r['total_change']}, CAGR {r['cagr']}, volatilità annualizzata {r['volatility_annualized']}")
@@ -291,14 +387,81 @@ class Runner:
             if adf and "p_value" in adf:
                 parts.append(f"test ADF p={round(adf['p_value'], 4)}")
             stats = {"summary": sm, "returns": a.get("returns"), "changes": a.get("changes"), "drawdown": a.get("drawdown")}
+            if window:
+                vals = [(o.date, o.value) for o in s.observations
+                        if o.value is not None and o.date[:4].lstrip("-").isdigit() and window[0] <= int(o.date[:4]) <= window[1]]
+                if vals:
+                    step = max(1, -(-len(vals) // WINDOW_VALUES))
+                    shown = vals[::step] + ([vals[-1]] if (len(vals) - 1) % step else [])
+                    cut = 7 if s.frequency in ("M", "W", "D", "Q") else 4
+                    parts.insert(1, f"VALORI {window[0]}–{window[1]} (finestra della domanda): "
+                                    + ", ".join(f"{d[:cut]}: {fmt_num(v)}" for d, v in shown))
+                    stats["window"] = {"from": window[0], "to": window[1], "values": [[d, v] for d, v in vals]}
         except analytics.AnalysisError as exc:
             parts, stats = [f"{s.name}: statistiche non calcolabili ({exc})"], {}
         return {"kind": "series", "label": f"Serie: {s.name}", "text": "; ".join(parts), "ref": {"series_id": s.id},
                 "source": s.source_label + (f" (aggiornamento fonte {s.source_last_updated})" if s.source_last_updated else ""),
                 "stats": stats, "missing": s.missing_count, "injection_flag": False}
 
-    def evidence_block(self, evidence: list[dict], kinds: set[str] | None = None) -> str:
-        return "\n".join(wrap_untrusted(e["id"], f"{e['label']} — {e['source']}", e["text"]) for e in evidence if not kinds or e["kind"] in kinds)
+    def evidence_block(self, evidence: list[dict], kinds: set[str] | None = None, chars: int | None = None) -> str:
+        def head(e: dict) -> str:
+            cls = CLASS_IT.get(e.get("source_class", ""))
+            return f"{e['label']} — {e['source']}" + (f" [{cls}]" if cls else "")
+
+        if chars:  # la parte della serie con i valori della finestra non va tagliata
+            def body(e: dict) -> str:
+                return e["text"] if e["kind"] == "series" else e["text"][:chars]
+        else:
+            def body(e: dict) -> str:
+                return e["text"]
+        return "\n".join(wrap_untrusted(e["id"], head(e), body(e)) for e in evidence if not kinds or e["kind"] in kinds)
+
+    @staticmethod
+    def stages(evidence: list[dict]) -> list[dict]:
+        """Tappe della ricerca: i passaggi raggruppati per documento, in ordine cronologico (anno nel titolo)."""
+        groups: dict = {}
+        for e in evidence:
+            if e["kind"] != "passage":
+                continue
+            title = e.get("doc_title") or e["label"].rsplit(", ", 1)[0]
+            g = groups.setdefault(e["ref"].get("document_id"), {"title": title, "ids": []})
+            g["ids"].append(e["id"])
+        out = []
+        for g in groups.values():
+            out.append({"year": _title_year(g["title"]), "title": g["title"], "ids": g["ids"]})
+        out.sort(key=lambda g: (g["year"] is None, g["year"] or 0, g["title"]))
+        while len(out) > MAX_STAGES:  # troppi documenti: si uniscono quelli dello stesso anno, poi i più vicini
+            i = min(range(len(out) - 1), key=lambda k: abs((out[k + 1]["year"] or 9999) - (out[k]["year"] or 9999)))
+            a, b = out[i], out.pop(i + 1)
+            a["title"], a["ids"] = f"{a['title']}; {b['title']}", a["ids"] + b["ids"]
+        for g in out:
+            g["label"] = (f"{g['year']} — " if g["year"] else "") + g["title"].split(" (")[0][:120]
+        return out
+
+    def _stage_claims(self, q: str, evidence: list[dict], done: list[dict], save) -> list[dict]:
+        """Una richiesta per tappa: richieste piccole (adatte ai piani gratuiti) e nessuna tappa trascurata."""
+        claims = list(done)
+        done_labels = {c.get("stage") for c in claims}
+        ev_by_id = {e["id"]: e for e in evidence}
+        for st in self.stages(evidence):
+            if st["label"] in done_labels:
+                continue
+            t0 = time.perf_counter()
+            sub = [ev_by_id[i] for i in st["ids"]]
+            if st["year"]:
+                sub += [e for e in evidence if e["kind"] == "event" and str(st["year"]) in e["text"][:80]][:3]
+            try:
+                data, res = self.ai("stage", f"Domanda: {q}\n\nTappa: {st['label']}\n\nEvidenze della tappa:\n{self.evidence_block(sub)}")
+                cl, issues = guard.validate_claims(data.get("claims"), {e["id"]: e for e in sub})
+                for c in cl:
+                    c["stage"] = st["label"]
+                claims += cl
+                self.step("historian", status="executed", executor="ai", summary=f"Tappa «{st['label']}»: {len(cl)} affermazioni",
+                          output={"stage": st["label"], "claims": cl}, issues=issues, res=res)
+            except (llm.ProviderError, guard.ParseError) as exc:
+                self.step("historian", status="failed", executor="ai", summary=f"Tappa «{st['label']}» non analizzata.", error=str(exc), t0=t0)
+            save(claims)
+        return claims
 
     def analysis(self, evidence: list[dict], done: dict | None = None, save_partial=None) -> dict[str, list[dict]]:
         ev_by_id = {e["id"]: e for e in evidence}
@@ -311,13 +474,21 @@ class Runner:
                 save_partial(results)
             t0 = time.perf_counter()
             relevant = [e for e in evidence if e["kind"] in kinds]
+            if self.client and role == "historian" and len(self.stages(evidence)) >= 2:
+                def keep(cl, _r=results):
+                    _r["historian_stages"] = cl
+                    if save_partial:
+                        save_partial(_r)
+                results["historian"] = self._stage_claims(q, evidence, results.pop("historian_stages", []), keep)
+                results.pop("historian_stages", None)
+                continue
             if self.client:
                 if not relevant:
                     self.step(role, status="skipped", executor="none", summary="Nessuna evidenza pertinente per questo agente: non eseguito.")
                     results[role] = []
                     continue
                 try:
-                    data, res = self.ai(role, f"Domanda: {q}\n\nEvidenze:\n{self.evidence_block(relevant)}")
+                    data, res = self.ai(role, f"Domanda: {q}\n\nEvidenze:\n{self.evidence_block(relevant, chars=800 if role == 'economist' else None)}")
                     claims, issues = guard.validate_claims(data.get("claims"), {e["id"]: e for e in relevant})
                     results[role] = claims
                     self.step(role, status="executed", executor="ai", summary=str(data.get("notes", ""))[:1000] or f"{len(claims)} affermazioni",
@@ -384,7 +555,7 @@ class Runner:
             try:
                 claims_txt = json.dumps({k: v for k, v in analyses.items()}, ensure_ascii=False)[:20000]
                 data, res = self.ai("skeptic", f"Domanda: {self.run.question}\n\nAffermazioni degli agenti (JSON):\n{claims_txt}\n\n"
-                                                f"Controlli automatici già rilevati: {checks}\n\nEvidenze:\n{self.evidence_block(evidence)}")
+                                                f"Controlli automatici già rilevati: {checks}\n\nEvidenze (abbreviate):\n{self.evidence_block(evidence, chars=COMPACT_CHARS)}")
                 claims, issues = guard.validate_claims(data.get("claims"), {e["id"]: e for e in evidence})
                 self.step("skeptic", status="executed", executor="ai", summary=str(data.get("notes", ""))[:1000] or f"{len(claims)} obiezioni",
                           output={"claims": claims, "rule_checks": checks}, issues=issues, res=res)
@@ -431,7 +602,7 @@ class Runner:
                 payload = json.dumps({"analisi": analyses, "controanalisi": skeptic_claims, "controlli": checks}, ensure_ascii=False)[:30000]
                 data, res = self.ai("synthesizer", f"Domanda: {self.run.question}\n\nRisultati (JSON):\n{payload}\n\n"
                                                     f"Entità del Knowledge Graph: {json.dumps(entities, ensure_ascii=False)}\n\n"
-                                                    f"Evidenze:\n{self.evidence_block(evidence)}", max_tokens=8000)
+                                                    f"Evidenze (abbreviate):\n{self.evidence_block(evidence, chars=COMPACT_CHARS)}", max_tokens=8000)
                 claims, issues = guard.validate_claims(data.get("claims"), ev_by_id)
                 proposals, p_issues = self._validate_proposals(data.get("proposed_relations"), ev_by_id)
                 result = {"abstract": str(data.get("notes", ""))[:4000], "claims": claims, "proposed_relations": proposals,
@@ -457,19 +628,26 @@ class Runner:
         """Controlli finali del motore: documenti trascurati dalla sintesi, articoli citati dalla loro fonte e «dati mancanti»
         che i documenti invece contengono."""
         claims = result.setdefault("claims", [])
+        stage_claims = [c for c in (analyses or {}).get("historian", []) if c.get("stage")]
+        if stage_claims:  # l'analisi per tappe resta intera; la sintesi aggiunge la lettura d'insieme
+            texts = {c["text"][:150] for c in stage_claims}
+            claims[:] = stage_claims + [c for c in claims if c["text"][:150] not in texts and not c.get("stage")]
         try:
             restored = self._restore_uncovered(claims, evidence, analyses or {})
             linked = link_article_sources(claims, evidence)
             recheck = self._recheck_missing(claims, evidence)
+            twins = dedupe_claims(claims)
+            secondary = prefer_primary(claims, evidence)
         except Exception as exc:  # noqa: BLE001 - i controlli finali non devono far fallire la ricerca
             self.step("reviewer", status="failed", executor="local", summary="Controlli finali non riusciti.", error=str(exc))
             return
         notes = []
         if restored:
             notes.append(f"{restored} affermazioni degli agenti reintegrate perché la sintesi non citava alcuni documenti raccolti.")
-        linked = link_article_sources(claims, evidence)
-        recheck = self._recheck_missing(claims, evidence)
-        notes = []
+        if twins:
+            notes.append(f"{twins} affermazioni ripetute riunite.")
+        if secondary:
+            notes.append(f"{secondary} dati puntuali sostenuti solo da fonti secondarie spostati tra quelli da verificare.")
         if linked:
             notes.append(f"{linked} citazioni di articoli collegate al testo che li contiene.")
         if recheck:
@@ -518,7 +696,11 @@ class Runner:
                     break
             if hit is None:
                 passages, _ = research.retrieve(self.db, self.user, self.settings, c["text"][:300], "hybrid", 3, doc_ids)
-                for p in passages:
+                rows = research.expand_rows(self.db, self.user, c["text"][:300], [], doc_ids, 2)
+                for p in rows:  # una riga di tabella con i termini del «dato mancante» (es. l'importo per un paese)
+                    hit = (p.document_id, p.document_title, p.locator)
+                    break
+                for p in ([] if hit else passages):
                     if len(ct & set(terms(p.text))) / len(ct) >= 0.6:
                         hit = (p.document_id, p.document_title, p.locator)
                         break
@@ -596,6 +778,7 @@ def execute(db: Session, run: ResearchRun, user: User, settings: Settings, clien
             skeptic_claims, checks = r.skeptic(evidence, analyses)
             save("skeptic", {"claims": skeptic_claims, "checks": checks})
         run.result = r.synthesize(evidence, analyses, skeptic_claims, checks)
+        run.result["critiques"] = skeptic_claims  # i rilievi della controanalisi entrano nelle Controargomentazioni
         r.review_result(run.result, evidence, analyses)
         run.status = "awaiting_approval"
         run.error = None

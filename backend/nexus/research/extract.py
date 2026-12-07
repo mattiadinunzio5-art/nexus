@@ -78,6 +78,28 @@ def _decode(data: bytes) -> str:
     raise ExtractionError("Codifica del testo non riconosciuta.")
 
 
+def printed_offset(pages: list[tuple[int, str]]) -> int:
+    """Differenza costante tra numero stampato e numero di pagina del file (0 se non si riconosce).
+
+    Si cerca un numero da solo nelle prime o ultime due righe di ogni pagina; vale solo se almeno metà delle pagine
+    (e almeno 3) danno la stessa differenza, così una data o un numero di tabella non vengono presi per pagina."""
+    from collections import Counter
+
+    diffs = Counter()
+    for i, txt in pages:
+        lines = [ln.strip() for ln in (txt or "").splitlines() if ln.strip()]
+        for ln in lines[:2] + lines[-2:]:
+            if re.fullmatch(r"[-–]?\s*\d{1,4}\s*[-–]?", ln):
+                n = int(re.sub(r"\D", "", ln))
+                if n != i:
+                    diffs[n - i] += 1
+                break
+    if not diffs:
+        return 0
+    d, c = diffs.most_common(1)[0]
+    return d if c >= 3 and c >= len(pages) / 2 else 0
+
+
 def extract_pdf(data: bytes) -> Extracted:
     import pymupdf
 
@@ -88,10 +110,22 @@ def extract_pdf(data: bytes) -> Extracted:
     if doc.needs_pass:
         raise ExtractionError("PDF protetto da password.")
     sections = []
+    texts = []
     for i, page in enumerate(doc, start=1):
-        txt = clean_text(page.get_text("text"))
-        if txt:
-            sections.append(Section(txt, page=i, locator=f"p. {i}"))
+        try:
+            label = (page.get_label() or "").strip()
+        except Exception:  # noqa: BLE001 - etichette di pagina non leggibili: si usa la numerazione del file
+            label = ""
+        texts.append((i, page.get_text("text"), label))
+    offset = printed_offset([(i, t) for i, t, _ in texts])
+    for i, raw, label in texts:
+        txt = clean_text(raw)
+        if not txt:
+            continue
+        # Pagina a stampa (dal numero stampato o dall'etichetta del PDF) quando si riconosce: è quella da citare.
+        printed = label if label and label != str(i) else (str(i + offset) if offset else "")
+        loc = f"p. {printed} (pag. {i} del file)" if printed else f"p. {i}"
+        sections.append(Section(txt, page=i, locator=loc))
     meta = doc.metadata or {}
     n = doc.page_count
     doc.close()
@@ -193,12 +227,29 @@ def extract_text_file(data: bytes) -> Extracted:
     text = clean_text(_decode(data))
     if not text:
         raise ExtractionError("Il file è vuoto.")
+    # Testi normativi: una sezione per articolo, citabile come «art. N».
+    arts = list(re.finditer(r"(?im)^\s*(?:articolo|article|art\.)\s*(\d{1,3})(?:\s*(?:bis|ter))?\b.*$", text))
+    if len(arts) >= 3:
+        sections = []
+        if text[: arts[0].start()].strip():
+            sections.append(Section(text[: arts[0].start()].strip(), locator="preambolo"))
+        for k, m in enumerate(arts):
+            end = arts[k + 1].start() if k + 1 < len(arts) else len(text)
+            sections.append(Section(text[m.start():end].strip(), locator=f"art. {m.group(1)}"))
+        return Extracted(sections)
     paras = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+    if len(paras) <= 3 and len(text) > 3000:  # righe senza righe vuote tra i paragrafi: si usano le righe
+        paras = [p for p in text.split("\n") if p.strip()]
     sections = []
-    # Gruppi di paragrafi numerati per poterli citare.
-    for i in range(0, len(paras), 8):
-        group = paras[i : i + 8]
-        sections.append(Section("\n\n".join(group), locator=f"§ {i + 1}–{i + len(group)}"))
+    # Gruppi di paragrafi numerati (al massimo ~1.200 caratteri) per poterli citare con precisione.
+    i = 0
+    while i < len(paras):
+        j, size = i, 0
+        while j < len(paras) and (j == i or (j - i < 8 and size + len(paras[j]) <= 1200)):
+            size += len(paras[j])
+            j += 1
+        sections.append(Section("\n\n".join(paras[i:j]), locator=f"§ {i + 1}" if j - i == 1 else f"§ {i + 1}–{j}"))
+        i = j
     return Extracted(sections)
 
 

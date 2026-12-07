@@ -183,6 +183,7 @@ class RetrievalOut(BaseModel):
 class AskIn(BaseModel):
     question: Annotated[CleanStr, StringConstraints(min_length=3, max_length=1000)]
     document_ids: list[int] | None = None
+    project_id: int | None = Field(default=None, description="Cerca nei documenti del progetto e usa le sue serie")
     limit: int = Field(default=8, ge=1, le=30)
     use_ai: bool = False
 

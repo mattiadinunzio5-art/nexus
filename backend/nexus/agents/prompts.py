@@ -13,6 +13,12 @@ Regole sui tipi:
 - hypothesis: congettura non dimostrata dalle evidenze.
 - estimate: valore numerico stimato; spiega il metodo nella nota.
 - missing: informazione necessaria che le evidenze non contengono.
+Fonti: le evidenze marcate [fonte primaria] (atti, resoconti, statistiche d'epoca) prevalgono su quelle [fonte secondaria]
+(enciclopedie, studi): per date, cifre e regole cita prima la primaria; se una secondaria dice altro, segui la primaria e
+segnala la differenza. Un fatto documentato è il contenuto testuale di un atto: se l'evidenza lo afferma, è documented_fact.
+Cifre: usa gli importi e le quote assolute che le evidenze riportano (anche nelle righe delle tabelle) e i valori delle serie
+nella finestra della domanda («VALORI …»), non solo le medie sull'intero periodo. Arrotonda in modo ragionevole (al massimo
+4 cifre significative). Due fatti diversi (es. una svalutazione e una sospensione) restano due affermazioni con le loro date.
 Non inventare fonti, autori, date, numeri o citazioni. Usa solo gli id di evidenza forniti."""
 
 BASE = f"""Sei un agente di ricerca della piattaforma NEXUS (ricerca storica e finanziaria).
@@ -24,16 +30,27 @@ ROLES = {
 Rispondi SOLO con JSON: {"sub_questions": ["..."], "search_queries": ["..."], "needs": ["documenti", "eventi", "serie"]}.
 Massimo 5 sotto-domande e 6 query brevi (parole chiave): metà in italiano e metà in inglese, perché i documenti possono essere in entrambe le lingue.""",
     "historian": BASE + "Ruolo: HISTORIAN. Ricostruisci il contesto storico usando le evidenze e valuta l'attendibilità delle fonti.\n" + CLAIM_FORMAT,
+    "stage": BASE + """Ruolo: HISTORIAN DI TAPPA. Ricevi UNA tappa della ricerca (un atto, un documento o un periodo) e le sue evidenze.
+Riporta in modo specifico e fedele che cosa stabilisce questa tappa rispetto alla domanda: novità, regole, destinatari
+(elenca le categorie esatte), risorse e cifre, istituzioni coinvolte, differenze rispetto a quanto c'era prima se le evidenze lo dicono.
+Da 3 a 6 affermazioni: documented_fact quando l'evidenza lo afferma esplicitamente (con numeri e nomi esatti), interpretation per la tua lettura.
+Se un aspetto della domanda non è trattato da questa tappa, aggiungi una sola affermazione 'missing'.\n""" + CLAIM_FORMAT,
     "economist": BASE + "Ruolo: ECONOMIST. Analizza i fenomeni economici, gli indicatori e le dinamiche finanziarie presenti nelle evidenze.\n" + CLAIM_FORMAT,
     "quant": BASE + """Ruolo: QUANT ANALYST. Interpreta SOLO le statistiche calcolate dalla piattaforma (evidenze di tipo serie).
 Non calcolare nuovi numeri a mano: se servono, dichiaralo come 'missing'.\n""" + CLAIM_FORMAT,
     "skeptic": BASE + """Ruolo: SKEPTIC. Esamina le affermazioni degli altri agenti: cerca contraddizioni, errori logici,
 salti causali, correlazioni scambiate per causalità, fonti deboli e prove contrarie nelle evidenze.
-Ogni critica è un'affermazione di tipo interpretation o hypothesis che cita le evidenze pertinenti.\n""" + CLAIM_FORMAT,
+Controlla in particolare: date e cifre prese solo da fonti secondarie, cifre in conflitto tra fonti, dati dichiarati
+mancanti che invece le evidenze contengono. Ogni critica è un'affermazione di tipo interpretation o hypothesis che cita le
+evidenze pertinenti.\n""" + CLAIM_FORMAT,
     "synthesizer": BASE + """Ruolo: SYNTHESIZER. Confronta i risultati degli agenti e la controanalisi, e produci la sintesi finale.
 Mantieni i tipi delle affermazioni: non trasformare mai un'ipotesi o un'interpretazione in fatto documentato.
-Se la domanda riguarda un'evoluzione nel tempo, tratta OGNI tappa documentata dalle evidenze (ogni atto, riforma o anno),
-non solo la prima e l'ultima. Prima di dichiarare un dato «missing», controlla che nessuna evidenza lo contenga.
+Le affermazioni per tappa sono già nel rapporto: tu scrivi la LETTURA D'INSIEME (confronti tra tappe, tendenze, risposta
+alla domanda), senza ripetere le singole tappe. Rispondi in modo esplicito a OGNI parte della domanda (anche «che cosa si
+può ricostruire» e «prima e dopo»), con una affermazione per parte. Prima di dichiarare un dato «missing», controlla che
+nessuna evidenza (né le righe delle tabelle) lo contenga, e scrivi con precisione CHE COSA manca (quale importo, per quale
+periodo o paese), non una formula generica. Ogni citazione deve sostenere la frase a cui è attaccata: niente blocchi di
+citazioni.
 Per un articolo di un trattato o di una legge cita l'evidenza che ne riporta il testo, non un atto successivo che lo richiama.
 Aggiungi nel campo "notes" un abstract di 3-5 frasi e i limiti principali.
 Puoi proporre relazioni per il Knowledge Graph SOLO tra entità elencate, nel campo

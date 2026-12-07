@@ -235,7 +235,9 @@ def to_pdf(v: ReportView) -> bytes:
                 if isinstance(x, int):
                     first_note = first_note or x
                     last_note = x
-            if is_list(p):
+            if p.startswith("### "):
+                story.append(Paragraph(_esc(p[4:].strip()), h3))
+            elif is_list(p):
                 story.append(ListFlowable([ListItem(Paragraph(para(line.lstrip()[2:]), base)) for line in p.split("\n")], bulletType="bullet", start="•"))
             else:
                 story.append(Paragraph(para(p), base))
@@ -455,7 +457,9 @@ def to_docx(v: ReportView) -> bytes:
         if not s.paragraphs and not s.figures and not s.tables:
             d.add_paragraph("[Sezione non compilata]")
         for p in s.paragraphs:
-            if is_list(p):
+            if p.startswith("### "):
+                d.add_heading(p[4:].strip(), level=2)
+            elif is_list(p):
                 for line in p.split("\n"):
                     _docx_para(d, line.lstrip()[2:], "List Bullet")
             else:
@@ -593,7 +597,9 @@ def to_latex_zip(v: ReportView, bibtex: str) -> bytes:
             lines.append(r"\textit{[Sezione non compilata]}")
         for p in s.paragraphs:
             rows = p.split("\n")
-            if is_list(p):
+            if p.startswith("### "):
+                lines += [rf"\subsection*{{{tex(p[4:].strip())}}}", ""]
+            elif is_list(p):
                 lines.append(r"\begin{itemize}")
                 lines += [rf"  \item {tex(r.lstrip()[2:])}" for r in rows]
                 lines.append(r"\end{itemize}")

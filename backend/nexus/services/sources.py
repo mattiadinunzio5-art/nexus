@@ -75,16 +75,23 @@ def create_source(db: Session, user: User, data: SourceIn, is_demo: bool = False
     return s
 
 
+IDENTITY_FIELDS = ("title", "authors", "year", "doi", "isbn", "url", "publisher", "container", "source_type")
+
+
 def update_source(db: Session, user: User, source_id: int, data: SourceIn) -> Source:
     s = get_source(db, user, source_id, own=True)
     _check_primary(db, user, data.primary_source_id, s.id)
-    for k, v in data.model_dump().items():
+    # I campi non inviati restano com'erano: basta mandare quelli da cambiare (es. solo le pagine).
+    new = data.model_dump(exclude_unset=True)
+    # Solo i dati che identificano la fonte invalidano la verifica; pagine, note, licenza, classe ecc. no.
+    changed = [k for k in IDENTITY_FIELDS if k in new and new[k] != getattr(s, k)]
+    for k, v in new.items():
         setattr(s, k, v)
-    # Qualsiasi modifica invalida la verifica precedente.
-    s.verification_status = "unverified"
-    s.verification_note = "Modificata dopo l'ultima verifica."
-    s.verified_at = None
-    s.verification_details = None
+    if changed and s.verification_status != "unverified":
+        s.verification_status = "unverified"
+        s.verification_note = f"Modificata dopo l'ultima verifica ({', '.join(changed)}): va verificata di nuovo."
+        s.verified_at = None
+        s.verification_details = None
     activity.record(db, user=user, actor="user", action="source.update", entity_type="source", entity_id=s.id,
                     summary=f"Modificata la fonte «{s.title[:80]}»")
     db.commit()
@@ -106,6 +113,10 @@ def verify_source(db: Session, user: User, source_id: int, method: str, note: st
     from ..research.citations import compare_metadata, registry_verdict
 
     s = get_source(db, user, source_id, own=True)
+    if not s.evidence_class:  # la verifica completa anche la classe (primaria/secondaria) se manca, modificabile
+        from .studio import classify_evidence
+
+        s.evidence_class = classify_evidence(s)
     if method == "user":
         # La dichiarazione dell'utente non può coprire un'incoerenza segnalata dal registro sulla stessa scheda.
         if s.verification_status == "registry_mismatch":
@@ -120,7 +131,9 @@ def verify_source(db: Session, user: User, source_id: int, method: str, note: st
             celex = celex_of(s.url or "", getattr(s, "identifier", "") or "", s.notes if hasattr(s, "notes") else "")
             if not celex:
                 raise ValidationFailedError("La verifica su registro richiede un DOI o, per gli atti dell'UE, il numero CELEX nell'URL "
-                                            "(es. eur-lex.europa.eu/…?uri=CELEX:31971D0066). Le altre fonti si verificano sull'originale.")
+                                            "(es. eur-lex.europa.eu/…?uri=CELEX:31971D0066). Le altre fonti (resoconti parlamentari, FRUS, "
+                                            "Banca d'Italia, Normattiva…) si verificano sull'originale: method «user» con una nota su "
+                                            "dove e come è stata controllata (es. «confrontata con la pagina 137 del volume a stampa»).")
             res = eurlex_lookup(celex)
             if res.status == "unavailable":
                 raise ValidationFailedError(res.note)

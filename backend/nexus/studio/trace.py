@@ -71,6 +71,8 @@ def analyze_section(key: str, body: str, sources: dict, evidence_class: dict) ->
     """Affermazioni rilevanti della sezione con il loro supporto."""
     out = []
     for p_idx, para in enumerate(re.split(r"\n\s*\n", body or "")):
+        if para.lstrip().startswith("### "):
+            continue  # sottotitolo: non è un'affermazione
         sents = sentences(para)
         para_cites = [m for m in CITE_RX.finditer(sents[-1])] if sents else []
         for s in sents:

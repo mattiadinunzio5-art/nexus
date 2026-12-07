@@ -354,3 +354,60 @@ def test_extraction_reuses_existing_entity_names(client):
     assert _reuse_existing_entities(db, user, out) == 1
     assert out["entities"][0]["existing_id"] and out["relations"][0]["source"] == "Consiglio delle Comunità europee"
     db.close()
+
+
+def test_stages_are_chronological_per_document():
+    from nexus.agents.workflow import Runner
+
+    ev = [{"id": "E1", "kind": "passage", "label": "Regolamento CEE 2052-88 (1988), art. 1", "doc_title": "Regolamento CEE 2052-88 (1988)", "ref": {"document_id": 3}},
+          {"id": "E2", "kind": "passage", "label": "Trattato CEE (1957), art. 123", "doc_title": "Trattato CEE (1957)", "ref": {"document_id": 1}},
+          {"id": "E3", "kind": "passage", "label": "Decisione 83-516 (1983), art. 1", "doc_title": "Decisione 83-516 (1983)", "ref": {"document_id": 2}},
+          {"id": "E4", "kind": "passage", "label": "Trattato CEE (1957), art. 125", "doc_title": "Trattato CEE (1957)", "ref": {"document_id": 1}}]
+    st = Runner.stages(ev)
+    assert [s["year"] for s in st] == [1957, 1983, 1988] and st[0]["ids"] == ["E2", "E4"] and st[0]["label"].startswith("1957 — Trattato CEE")
+
+
+def test_analysis_text_has_one_heading_per_stage():
+    from nexus.services.studio import _analysis_text
+
+    claims = [{"type": "documented_fact", "text": "Il Fondo è istituito.", "evidence": [], "stage": "1957 — Trattato"},
+              {"type": "documented_fact", "text": "Giovani e donne tra i destinatari.", "evidence": [], "stage": "1983 — Decisione 83/516"},
+              {"type": "interpretation", "text": "Il Fondo si allarga nel tempo.", "evidence": []}]
+    t = _analysis_text(claims, lambda ids: "")
+    assert t.index("### 1957") < t.index("### 1983") < t.index("### Lettura d'insieme")
+
+
+def test_text_file_split_by_articles():
+    from nexus.research.extract import extract_text_file
+
+    txt = "Preambolo.\nArticolo 1\nIl Fondo ha il compito...\nArticolo 2\nPossono beneficiare i giovani...\nArticolo 3\nIl bilancio...\n"
+    secs = extract_text_file(txt.encode()).sections
+    assert [s.locator for s in secs] == ["preambolo", "art. 1", "art. 2", "art. 3"]
+
+
+def test_report_from_staged_run_requires_coverage(client):
+    from nexus.models import Document, ResearchRun, User
+    from nexus.services import studio
+
+    db = client.app.state.database.session_factory()
+    user = db.query(User).order_by(User.id).first()
+    srcs = [client.post("/api/sources", json={"source_type": "document", "title": t, "year": y}).json() for t, y in (("Trattato CEE", 1957), ("Decisione 83/516", 1983))]
+    docs = []
+    for s_ in srcs:
+        d = client.post("/api/documents", files={"file": (f"doc{s_["id"]}.txt", f"Testo {s_["title"]} sul Fondo sociale europeo, documento numero {s_["id"]}.\n".encode())},
+                        data={"title": s_["title"], "category": "source_material"}).json()
+        client.patch(f"/api/documents/{d['id']}", json={"source_id": s_["id"]})
+        docs.append(d)
+    ev = [{"id": f"E{i+1}", "kind": "passage", "label": d["title"], "text": "x", "source": "", "ref": {"document_id": d["id"], "chunk_id": None}}
+          for i, d in enumerate(docs)]
+    run = ResearchRun(owner_id=user.id, question="Come cambiò il Fondo?", mode="local", status="approved", evidence=ev,
+                      plan={"sub_questions": ["Chi erano i destinatari del Fondo?"]},
+                      result={"claims": [{"type": "documented_fact", "text": "Il Fondo sociale europeo è istituito.", "evidence": ["E1"], "stage": "1957 — Trattato CEE"}],
+                              "limitations": []})
+    db.add(run)
+    db.commit()
+    rep = studio.from_research_run(db, user, run.id)
+    chk = {c.key: c for c in studio.check(db, user, rep.id).checklist}
+    assert not chk["coverage_docs"].ok and "Decisione 83/516" in chk["coverage_docs"].detail
+    assert not chk["coverage_questions"].ok and "destinatari" in chk["coverage_questions"].detail
+    db.close()

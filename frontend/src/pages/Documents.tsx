@@ -268,7 +268,7 @@ function ProposalsCard({ doc }: { doc: DocumentInfo }) {
                 {e.description && <p className="text-xs text-steel-400">{e.description}</p>}
                 {where(e)}
                 <div className="mt-1">{action(key('e', i), async () => {
-                  const ev = await api.createEvent({ title: e.title, start_year: e.start_year, end_year: e.end_year, countries: e.countries, description: e.description,
+                  const ev = await api.createEvent({ title: e.title, start_year: e.start_year, start_month: e.start_month ?? null, start_day: e.start_day ?? null, end_year: e.end_year, countries: e.countries, description: e.description,
                     reliability: 'unverified', reliability_note: `Proposto dall'AI dal documento «${doc.title}»${e.locator ? `, ${e.locator}` : ''}: «${e.quote}»` } as never);
                   if (doc.source_id) await api.linkEventSource(ev.id, doc.source_id, e.locator);
                   return 'Aggiunto all\'archivio storico';

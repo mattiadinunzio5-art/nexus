@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 from datetime import datetime
 
@@ -377,7 +378,8 @@ def check(db: Session, user: User, report_id: int) -> ReportCheck:
     uncited = [s.title for s in body_sections if not citations.CITE_RX.search(s.body)]
     embeds = [e for s in r.sections for e in s.embeds]
     no_caption = sum(1 for e in embeds if not (e.get("caption") or "").strip() and e["type"] != "series")
-    words = sum(len(s.body.split()) for s in r.sections)
+    words = sum(len(s.body.split()) for s in r.sections if s.key not in ("evidence", "methodology"))  # il testo, non gli elenchi
+    coverage = _content_coverage(db, user, r)
     checklist = [
         CheckItem(key="sections", label="Tutte le sezioni sono compilate", ok=not empty, blocking=True, detail=", ".join(empty)),
         CheckItem(key="citations_valid", label="Le citazioni rimandano a fonti esistenti", ok=not invalid, blocking=True,
@@ -391,8 +393,11 @@ def check(db: Session, user: User, report_id: int) -> ReportCheck:
         CheckItem(key="captions", label="Tabelle e confronti hanno una didascalia", ok=no_caption == 0, blocking=False,
                   detail=f"{no_caption} senza didascalia" if no_caption else ""),
         CheckItem(key="author", label="Autore indicato (frontespizio)", ok=bool(r.author.strip()), blocking=False),
-        CheckItem(key="length", label="Lunghezza adeguata (almeno 1.500 parole per una tesina)", ok=words >= 1500, blocking=False, detail=f"{words} parole"),
+        CheckItem(key="length", label="Lunghezza adeguata (almeno 1.500 parole di testo per una tesina)", ok=words >= 1500, blocking=False,
+                  detail=f"{words} parole, esclusi elenco delle evidenze e metodologia"),
     ]
+    for item in coverage:
+        checklist.append(item)
     t = trace(db, user, report_id)
     sm = t["summary"]
     unsupported = [c["text"] for x in t["sections"] for c in x["claims"] if c["status"] == "unsupported"]
@@ -411,8 +416,51 @@ def check(db: Session, user: User, report_id: int) -> ReportCheck:
     ]
     if r.contains_ai_text:
         checklist.append(CheckItem(key="ai", label="Testo automatico rivisto", ok=False, blocking=False, detail="Rileggi le parti estratte o generate da NEXUS."))
-    return ReportCheck(ready=not (empty or invalid or problems), checklist=checklist, empty_sections=empty, invalid_citations=invalid, unverified_sources=unverified,
+    return ReportCheck(ready=not (empty or invalid or problems or any(i.blocking and not i.ok for i in coverage)), checklist=checklist, empty_sections=empty, invalid_citations=invalid, unverified_sources=unverified,
                        cited_sources=len([1 for s in bib if s.id in set(citations.cited_ids([x.body for x in r.sections]))]), bibliography_size=len(bib), embed_problems=problems, warnings=warnings)
+
+
+def _content_coverage(db: Session, user: User, r: Report) -> list[CheckItem]:
+    """Per i rapporti di una ricerca: ogni documento raccolto è trattato nel testo e ogni sotto-domanda ha una risposta."""
+    from ..research.text import terms
+
+    if not (r.origin or "").startswith("research_run:"):
+        return []
+    run = db.get(ResearchRun, int(r.origin.split(":", 1)[1]))
+    if run is None or run.owner_id != user.id:
+        return []
+    text = "\n".join(s.body for s in r.sections if s.key in ("analysis", "conclusions"))
+    cited = set(int(x) for x in re.findall(r"\[@(\d+)", text))
+    docs: dict[int, str] = {}
+    for e in run.evidence:
+        if e["kind"] == "passage":
+            d = db.get(Document, e["ref"].get("document_id"))
+            if d is not None and d.source_id:
+                docs[d.source_id] = d.title
+    missing_docs = [t for sid, t in docs.items() if sid not in cited]
+    limits = next((sec.body for sec in r.sections if sec.key == "limitations"), "")
+    to_verify = [ln.removeprefix("- [Da verificare] ") for ln in limits.splitlines() if ln.startswith("- [Da verificare]")]
+    words = set(terms(text))
+    unanswered = []
+    for q in run.plan.get("sub_questions", []):
+        qt = set(terms(q))
+        if qt and len(qt & words) / len(qt) < 0.6:
+            unanswered.append(q)
+    return [
+        CheckItem(key="coverage_docs", label="Ogni documento raccolto dalla ricerca è trattato nell'analisi o nelle conclusioni",
+                  ok=not missing_docs, blocking=True,
+                  detail=(f"{len(missing_docs)} su {len(docs)} non citati: " + "; ".join(t[:60] for t in missing_docs[:4])) if missing_docs
+                  else f"{len(docs)} documenti citati"),
+        # Controllo lessicale (parole della sotto-domanda nel testo): utile ma impreciso, quindi non blocca.
+        CheckItem(key="coverage_questions", label="Ogni parte della domanda ha una risposta nel testo", ok=not unanswered, blocking=False,
+                  detail=("Senza risposta: " + " | ".join(q[:100] for q in unanswered[:3])) if unanswered else
+                  f"{len(run.plan.get('sub_questions', []))} sotto-domande trattate"),
+        # Dati puntuali presi solo da fonti secondarie o «dati mancanti» che i documenti sembrano contenere: finché
+        # restano nei Limiti come «[Da verificare]», il rapporto non è pronto (pronto deve voler dire controllato).
+        CheckItem(key="content_to_verify", label="Nessun dato resta «da verificare» sulle fonti", ok=not to_verify, blocking=True,
+                  detail=(f"{len(to_verify)} da controllare (sezione Limiti): " + " | ".join(t[:90] for t in to_verify[:3])) if to_verify
+                  else "Nessun dato in sospeso"),
+    ]
 
 
 def _owned(db: Session, model, oid: int, user: User):
@@ -699,15 +747,24 @@ def document_table(db: Session, user: User, settings, document_id: int) -> DocTa
 CLAIM_LABEL = {"documented_fact": "Fatto documentato", "interpretation": "Interpretazione", "hypothesis": "Ipotesi", "estimate": "Stima", "missing": "Dato mancante",
                "to_verify": "Da verificare"}
 _PRIMARY_TITLE = re.compile(r"\b(regolament|decision|direttiv|trattato|treaty|regulation|directive|hansard|oireachtas|resoconto|"
-                            r"gazzetta|official journal|celex|legge|decreto|statut|verbale|minutes|parliament|parlament|camera de)", re.I)
+                            r"gazzetta|official journal|celex|legge|decreto|statut|verbale|minutes|parliament|parlament|camera de|"
+                            r"foreign relations of the united states|frus|statutes at large|public law|house of commons|house of lords|"
+                            r"debates|bollettino|relazione annuale|considerazioni finali|banca d.italia|bank of england|bundesbank|"
+                            r"accordo|agreement|convenzione|convention|act\b|senato|senate|congress|normattiva|archivio|archive)", re.I)
+_SECONDARY_HINT = re.compile(r"(wikipedia|enciclopedia|encyclopedia|treccani|britannica|blog|manuale|handbook|history of|storia di)", re.I)
 
 
 def classify_evidence(src) -> str:
-    """Classificazione automatica di una fonte non classificata: atti, testi normativi e resoconti d'epoca → primaria;
-    libri, articoli, capitoli, pagine web → secondaria; altrimenti "" (non deciso)."""
+    """Classificazione automatica di una fonte non classificata: atti, testi normativi, resoconti e statistiche
+    ufficiali d'epoca → primaria; enciclopedie, libri, articoli, capitoli, pagine web → secondaria; altrimenti "".
+
+    Le enciclopedie (anche Wikipedia) restano secondarie anche quando il titolo nomina un trattato o una legge."""
+    hay = " ".join(str(getattr(src, k, "") or "") for k in ("title", "publisher", "container", "url"))
+    if _SECONDARY_HINT.search(hay):
+        return "secondary"
     if src.source_type in ("archive", "dataset"):
         return "primary"
-    if _PRIMARY_TITLE.search(src.title or ""):
+    if _PRIMARY_TITLE.search(hay):
         return "primary"
     if src.source_type in ("book", "article", "chapter", "web"):
         return "secondary"
@@ -736,7 +793,16 @@ def _ai_calls_line(run) -> str:
     if not ok and not ko:
         return "- Richieste al modello AI: nessuna (motore locale)."
     line = f"- Richieste al modello AI: {ok} riuscite, {ko} non riuscite"
-    return line + (f"; {pauses} pause per il limite di richieste del fornitore." if pauses else ".")
+    return line + (f"; {pauses} {'pausa' if pauses == 1 else 'pause'} per il limite di richieste del fornitore." if pauses else ".")
+
+
+def _short(text: str, n: int) -> str:
+    """Testo accorciato a fine parola, con «…» (mai «del 24 giugno 198»)."""
+    text = (text or "").strip()
+    if len(text) <= n:
+        return text
+    cut = text[:n].rsplit(" ", 1)[0].rstrip(",;:—- ")
+    return cut + "…"
 
 
 def _step_label(step) -> str:
@@ -748,10 +814,45 @@ def _step_label(step) -> str:
     return step.executor
 
 
+def _analysis_text(claims: list[dict], cite) -> str:
+    """Analisi per tappe (sottotitolo per ogni tappa, in ordine cronologico) e poi la lettura d'insieme."""
+    def line(c):
+        return f"[{CLAIM_LABEL.get(c['type'], c['type'])}] {c['text']} {cite(c.get('evidence', []))}".strip()
+
+    shown = [c for c in claims if c["type"] not in ("missing", "to_verify")]
+    if not any(c.get("stage") for c in shown):
+        return "\n\n".join(line(c) for c in shown)
+    parts, current = [], None
+    for c in [c for c in shown if c.get("stage")]:
+        if c["stage"] != current:
+            current = c["stage"]
+            parts.append(f"### {current}")
+        parts.append(line(c))
+    rest = [c for c in shown if not c.get("stage")]
+    if rest:
+        parts.append("### Lettura d'insieme")
+        parts += [line(c) for c in rest]
+    return "\n\n".join(parts)
+
+
 def _conclusions(res: dict, claims: list[dict], cite) -> str:
     """Conclusioni dalla sintesi; se manca, solo le affermazioni documentate e sostenute, con le citazioni (niente testo nuovo)."""
     if res.get("conclusions"):
         return str(res["conclusions"])
+    if any(c.get("stage") for c in claims):
+        # Una riga per tappa (il primo fatto documentato) e la lettura d'insieme: la risposta segue tutta la cronologia.
+        lines, seen = [], set()
+        for c in claims:
+            st = c.get("stage")
+            if st and st not in seen and c.get("type") == "documented_fact":
+                seen.add(st)
+                lines.append(f"- {st}: {c['text']} {cite(c.get('evidence', []))}".rstrip())
+        lines += [f"- {c['text']} {cite(c.get('evidence', []))}".rstrip() for c in claims
+                  if not c.get("stage") and c.get("type") in ("interpretation", "documented_fact")][:3]
+        missing = sum(1 for c in claims if c.get("type") in ("missing", "to_verify"))
+        if missing:
+            lines.append(f"- Restano {missing} punti senza riscontro nei documenti, elencati nei Limiti.")
+        return "In sintesi, tappa per tappa:\n" + "\n".join(lines)
     keep = [c for c in claims if c.get("type") == "documented_fact" and c.get("support", "strong") in ("strong", "partial")][:5]
     lines = [f"- {c['text']} {cite(c.get('evidence', []))}".rstrip() for c in keep]
     missing = sum(1 for c in claims if c.get("type") in ("missing", "to_verify"))
@@ -762,12 +863,55 @@ def _conclusions(res: dict, claims: list[dict], cite) -> str:
     return "Affermazioni documentate e sostenute dalle evidenze raccolte:\n" + "\n".join(lines)
 
 
+def _introduction(db: Session, run, source_of: dict) -> str:
+    """Domanda, sotto-domande della pianificazione e base documentaria (non la sola domanda ripetuta)."""
+    lines = [f"Questo rapporto risponde alla domanda: «{run.question}»."]
+    subs = (run.plan or {}).get("sub_questions") or []
+    if subs:
+        lines.append("Per rispondere la domanda è stata scomposta in: " + "; ".join(s.rstrip("?. ") for s in subs) + ".")
+    docs = {e["ref"].get("document_id") for e in run.evidence if e["kind"] == "passage"}
+    n_ev = sum(1 for e in run.evidence if e["kind"] == "event")
+    series = [e["label"].removeprefix("Serie: ") for e in run.evidence if e["kind"] == "series"]
+    classes = Counter(e.get("source_class", "") for e in run.evidence if e["kind"] == "passage")
+    base = f"La base documentaria comprende {len(docs)} documenti"
+    if classes.get("primary") or classes.get("secondary"):
+        base += f" (passaggi da fonti primarie: {classes.get('primary', 0)}, secondarie: {classes.get('secondary', 0)})"
+    base += f", {n_ev} eventi dell'archivio storico" + (f" e {len(series)} serie ({'; '.join(series)})" if series else "") + "."
+    lines.append(base)
+    lines.append("L'Analisi segue le tappe in ordine cronologico; i dati che i documenti non contengono sono elencati nei Limiti.")
+    return " ".join(lines)
+
+
+def _evidence_list(evidence: list[dict], source_of: dict, cite) -> str:
+    """Evidenze raggruppate per documento: una riga per documento con le collocazioni, non una per passaggio."""
+    groups: dict = {}
+    for e in evidence:
+        if e["kind"] == "passage":
+            k = ("doc", e["ref"].get("document_id"))
+            g = groups.setdefault(k, {"title": e.get("doc_title") or e["label"].rsplit(", ", 1)[0], "source": e["source"], "ids": [], "locs": []})
+            g["ids"].append(e["id"])
+            loc = e["label"].rsplit(", ", 1)[1] if ", " in e["label"] else ""
+            if loc and loc not in g["locs"]:
+                g["locs"].append(loc)
+        else:
+            groups[("x", e["id"])] = {"title": e["label"], "source": e["source"], "ids": [e["id"]], "locs": []}
+    lines = []
+    for (kind, _), g in groups.items():
+        ref = f" {cite(g['ids'][:1])}" if kind == "doc" and g["ids"][0] in source_of else ""
+        where = f" ({', '.join(g['locs'][:8])}{'…' if len(g['locs']) > 8 else ''})" if g["locs"] else ""
+        title = g["title"] if kind == "doc" else g["title"]
+        lines.append(f"- {', '.join(g['ids'])}: {title}{where} — {g['source']}{ref}")
+    return "\n".join(lines)
+
+
 def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Report:
     run = db.get(ResearchRun, run_id)
     if run is None or run.owner_id != user.id:
         raise NotFoundError("Ricerca non trovata.")
     if run.status != "approved":
-        raise ValidationFailedError("Solo una ricerca approvata può diventare un rapporto.")
+        raise ValidationFailedError("Solo una ricerca approvata può diventare un rapporto.",
+                                    details={"status": run.status, "how": f"Approva la ricerca nella War Room (POST /api/research/runs/{run.id}/decision "
+                                                                         "con decision «approve») e poi crea il rapporto."})
     ev = {e["id"]: e for e in run.evidence}
     # Le evidenze da documenti collegati a una scheda bibliografica diventano citazioni verificabili.
     source_of: dict[str, int] = {}
@@ -794,7 +938,8 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Re
                 parts.append(f"[@{source_of[key]}{', ' + loc if loc else ''}]")
             elif key in ev:
                 parts.append(f"({ev[key]['label']})")
-        return " ".join(dict.fromkeys(parts))  # stessa fonte e collocazione una sola volta
+        # Stessa fonte e collocazione una sola volta; al massimo 4 citazioni per frase (niente blocchi da 7).
+        return " ".join(list(dict.fromkeys(parts))[:4])
 
     res = run.result
     claims = res.get("claims", [])
@@ -804,7 +949,7 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Re
                    "Le affermazioni sostenute sono nelle sezioni Analisi e Conclusioni.]")
     body = {
         "abstract": ((res.get("abstract") or "") + ("\n\n[Abstract generato da modello AI]" if run.mode == "ai" else "")) if res.get("abstract") else no_abstract,
-        "introduction": f"Domanda di ricerca: {run.question}",
+        "introduction": _introduction(db, run, source_of),
         "methodology": "\n".join([
             _mode_line(run),
             f"- Pianificazione: {run.plan.get('method', 'n.d.')}; query: {', '.join(run.plan.get('search_queries', []))}",
@@ -813,10 +958,12 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Re
             _ai_calls_line(run),
             f"- Approvata dall'utente il {run.decided_at:%d/%m/%Y}" if run.decided_at else "- Approvazione: n.d.",
         ]),
-        "analysis": "\n\n".join(f"[{CLAIM_LABEL.get(c['type'], c['type'])}] {c['text']} {cite(c.get('evidence', []))}".strip()
-                                for c in claims if c["type"] not in ("missing", "to_verify")),
-        "evidence": "\n".join(f"- {e['id']}: {e['label']} — {e['source']}" + (f" {cite([e['id']])}" if e["id"] in source_of else "") for e in run.evidence),
-        "counterarguments": "\n".join(f"- {x}" for x in res.get("limitations", [])),
+        "analysis": _analysis_text(claims, cite),
+        "evidence": _evidence_list(run.evidence, source_of, cite),
+        "counterarguments": "\n".join(
+            [f"- [{CLAIM_LABEL.get(c.get('type'), c.get('type'))}] {c['text']} {cite(c.get('evidence', []))}".rstrip()
+             for c in res.get("critiques", []) if c.get("type") != "missing"]
+            + [f"- [Controllo automatico] {x}" for x in res.get("limitations", [])]),
         "conclusions": _conclusions(res, claims, cite),
         "limitations": "\n".join([f"- [Dato mancante] {c['text']}" for c in claims if c["type"] == "missing"] +
                                   [f"- [Da verificare] {c['text']} — {c.get('note', '')}".rstrip(" —") for c in claims if c["type"] == "to_verify"]),
@@ -828,7 +975,7 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Re
             cls = classify_evidence(src)
             if cls:
                 src.evidence_class = cls
-                classified.append(f"«{src.title[:60]}»: {'primaria' if cls == 'primary' else 'secondaria'}")
+                classified.append(f"«{_short(src.title, 90)}»: {'primaria' if cls == 'primary' else 'secondaria'}")
     if classified:
         body["methodology"] += ("\n- Fonti classificate automaticamente da NEXUS (atti e resoconti d'epoca = primarie; studi e pagine "
                                 "divulgative = secondarie; modificabili nella scheda): " + "; ".join(classified))
@@ -864,8 +1011,18 @@ def _run_figures(db: Session, user: User, run, settings) -> tuple[dict, str]:
             continue
     if not series:
         return {}, ""
-    analysis: list[dict] = [{"type": "compare", "series_ids": [x.id for x in series], "rebase": False,
-                             "caption": "Le serie raccolte dalla ricerca, ciascuna con la sua fonte"}]
+    from ..agents.workflow import question_window
+
+    window = question_window(" ".join([run.question, *(run.plan or {}).get("sub_questions", [])]))
+    lo, hi = (window if window else (None, None))
+    units = {x.unit for x in series if x.unit}
+    if len(series) > 1 and len(units) > 1:  # unità diverse: un grafico per serie, nessun confronto improprio
+        analysis: list[dict] = [{"type": "series", "series_id": x.id, "start_year": lo, "end_year": hi,
+                                 "caption": f"«{x.name[:150]}»" + (f", {lo}–{hi}" if lo else "") + f" ({x.unit})"} for x in series]
+    else:
+        analysis = [{"type": "compare", "series_ids": [x.id for x in series], "rebase": False, "start_year": lo, "end_year": hi,
+                     "caption": "Le serie raccolte dalla ricerca" + (f" nella finestra della domanda ({lo}–{hi})" if lo else "")
+                                + ", ciascuna con la sua fonte"}]
     rows = []
     for x in series:
         obs = sorted((o for o in x.observations if o.value is not None), key=lambda o: o.date)
@@ -883,21 +1040,43 @@ def _run_figures(db: Session, user: User, run, settings) -> tuple[dict, str]:
     out = {"analysis": analysis}
     note = ""
     main = max(series, key=lambda x: len(x.observations))
-    if len([o for o in main.observations if o.value is not None]) >= 12:
+    last_year = _year_of(main.end_date)
+    if window and last_year is not None and last_year > window[1] + 2:
+        # Domanda storica: una proiezione dall'ultimo dato (es. dal 2022 per il 1947–1952) non ha senso.
+        note = (f"- Simulazione non eseguita: la domanda riguarda il {window[0] + 1}–{window[1] - 1}, mentre una simulazione "
+                f"dell'Economic Laboratory partirebbe dall'ultimo dato della serie ({last_year}).")
+    elif len([o for o in main.observations if o.value is not None]) >= 12:
         try:
             from ..api.schemas_lab import BootstrapIn
             from . import lab
 
             sim = lab.run(db, user, "monte_carlo_bootstrap",
                           BootstrapIn(title=f"Simulazione: {main.name[:150]}", series_id=main.id, years=5, n_paths=1000), settings)
-            out["conclusions"] = [{"type": "simulation", "simulation_id": sim.id,
+            out.setdefault("conclusions", []).append({"type": "simulation", "simulation_id": sim.id,
                                    "caption": f"Economic Laboratory: 5 anni di traiettorie dalle variazioni storiche di «{main.name[:120]}» "
-                                              "(bootstrap a blocchi). Esercizio di simulazione, non una previsione."}]
+                                              "(bootstrap a blocchi). Esercizio di simulazione, non una previsione."})
             note = (f"- Simulazione: Economic Laboratory, bootstrap a blocchi delle variazioni storiche della serie «{main.name}» "
-                    "(1.000 traiettorie, 5 anni). Le fasce sono un prodotto del modello, non probabilità degli eventi.")
+                    "(1.000 traiettorie, 5 anni). Le fasce sono un prodotto del modello, non probabilità degli eventi."
+                    + _sim_summary(sim))
         except Exception as exc:  # noqa: BLE001 - la simulazione è un di più: se non si può fare, si dichiara
             note = f"- Simulazione non eseguita: {str(exc)[:200]}"
     return out, note
+
+
+def _sim_summary(sim) -> str:
+    """Il risultato della simulazione in una frase (valore iniziale, mediana e fascia 5–95% all'orizzonte), se disponibile."""
+    try:
+        res = sim.result or {}
+        fin = (res.get("results") or res).get("final") or {}
+        if fin.get("p50") is None:
+            return ""
+        from ..agents.workflow import fmt_num
+
+        return (f" Risultato all'orizzonte: partenza {fmt_num(fin.get('start'))}, mediana {fmt_num(fin['p50'])}"
+                + (f", fascia 5–95% {fmt_num(fin['p5'])}–{fmt_num(fin['p95'])}" if fin.get("p5") is not None and fin.get("p95") is not None else "")
+                + ".")
+    except Exception:  # noqa: BLE001 - la frase di riepilogo è un di più
+        return ""
 
 
 _NUM = re.compile(r"\d+(?:[.,]\d+)*")
@@ -924,23 +1103,53 @@ def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> l
               "Usa SOLO le informazioni del testo fornito: niente fatti, nomi, date o cifre nuove. Mantieni ESATTAMENTE ogni marcatore "
               "di citazione nella forma [@123] o [@123, art. 4] accanto alla frase che sostiene, e non aggiungerne altri. Distingui fatti, interpretazioni e "
               "ipotesi come nel testo. Rispondi solo con il testo della sezione, senza titoli.")
-    plan = [("analysis", "Riscrivi questa analisi in paragrafi scorrevoli, raggruppando i punti per tema.", 2500),
+    plan = [("analysis", "Riscrivi questi punti in uno o due paragrafi scorrevoli.", 2500),
             ("conclusions", "Riscrivi queste conclusioni in un paragrafo che risponda alla domanda di ricerca.", 1200)]
     for key, task, tokens in plan:
         src = body.get(key, "")
         if not src.strip() or src.startswith("["):
             continue
-        try:
-            res = client.complete(system, f"Domanda di ricerca: {question}\n\n{task}\n\nTesto:\n{src}", tokens)
-            text = res.text.strip()
-        except llm.ProviderError as exc:
-            notes.append(f"- Stesura AI di «{key}» non riuscita ({str(exc)[:120]}): resta il testo del motore.")
-            continue
-        if not _faithful(src + "\n" + question, text):  # cifre ammesse: quelle del testo e della domanda
-            notes.append(f"- Stesura AI di «{key}» scartata dai controlli (citazioni o cifre non corrispondenti): resta il testo del motore.")
-            continue
-        body[key] = text + "\n\n[Testo redatto dal modello AI di NEXUS sulle sole evidenze della ricerca; citazioni e cifre controllate.]"
-        notes.append(f"- Stesura di «{key}»: modello AI di NEXUS ({client.provider}), con controllo di citazioni e cifre.")
+        # Un'analisi per tappe si riscrive un blocco alla volta (richieste piccole; i sottotitoli restano quelli del motore).
+        blocks = re.split(r"(?m)^(### .+)$", src) if key == "analysis" and "### " in src else [src]
+        out, kept, failed, reasons = [], 0, 0, []
+        for blk in blocks:
+            if not blk.strip() or blk.startswith("### "):
+                out.append(blk.strip())
+                continue
+            allowed = blk + "\n" + question + "\n" + "\n".join(b for b in blocks if b.startswith("### "))
+            prompt = f"Domanda di ricerca: {question}\n\n{task}\n\nTesto:\n{blk.strip()}"
+            text, why = "", ""
+            try:
+                for attempt in range(2):  # un secondo tentativo con l'indicazione precisa dell'errore
+                    res = client.complete(system, prompt, tokens)
+                    text = res.text.strip()
+                    why = _unfaithful(allowed, text)  # cifre ammesse: quelle del testo, della domanda e dei sottotitoli
+                    if not why:
+                        break
+                    prompt += (f"\n\nLa stesura precedente non è valida ({why}). Riscrivila mantenendo ogni citazione [@N] "
+                               "del testo e senza cifre che il testo non contiene.")
+            except llm.ProviderError as exc:
+                failed += 1
+                out.append(blk.strip())
+                notes.append(f"- Stesura AI di una parte di «{key}» non riuscita ({str(exc)[:120]}): resta il testo del motore.")
+                continue
+            if not why:
+                out.append(text)
+                kept += 1
+            else:
+                failed += 1
+                reasons.append(why)
+                out.append(blk.strip())
+        if kept:
+            body[key] = "\n\n".join(x for x in out if x) + (
+                "\n\n[Testo redatto dal modello AI di NEXUS sulle sole evidenze della ricerca; citazioni e cifre controllate"
+                + (f"; {failed} parti restano nella forma del motore" if failed else "") + ".]")
+            notes.append(f"- Stesura di «{key}»: modello AI di NEXUS ({client.provider}), {kept} parti riscritte con controllo di citazioni e cifre"
+                         + (f", {failed} lasciate nella forma del motore perché non superavano i controlli ({reasons[0][:200]})."
+                            if failed and reasons else "."))
+        elif failed:
+            notes.append(f"- Stesura AI di «{key}» scartata dai controlli ({(reasons[0] if reasons else 'errore del servizio')[:240]}): "
+                         "resta il testo del motore, che riporta le stesse affermazioni con le loro citazioni.")
     if body.get("abstract", "").startswith("[Abstract non generato") and not body.get("conclusions", "").startswith("["):
         try:
             res = client.complete(system, f"Domanda di ricerca: {question}\n\nScrivi un abstract di 4-6 frasi, senza citazioni, "
@@ -959,12 +1168,25 @@ def _cited_ids(text: str) -> set[str]:
 
 
 def _faithful(src: str, text: str, citations: bool = True) -> bool:
+    return not _unfaithful(src, text, citations)
+
+
+def _unfaithful(src: str, text: str, citations: bool = True) -> str:
+    """Perché il testo riscritto non è fedele al testo di partenza («» = fedele): citazioni perse o nuove, cifre nuove."""
     if not text or len(text) < 40:
-        return False
-    if citations and _cited_ids(text) != _cited_ids(src):  # stesse fonti; la collocazione può essere riscritta
-        return False
+        return "testo vuoto o troppo breve"
+    probs = []
+    if citations:  # stesse fonti; la collocazione può essere riscritta
+        lost, new = _cited_ids(src) - _cited_ids(text), _cited_ids(text) - _cited_ids(src)
+        if lost:
+            probs.append("citazioni omesse: " + ", ".join(f"[@{i}]" for i in sorted(lost)))
+        if new:
+            probs.append("citazioni non presenti nel testo di partenza: " + ", ".join(f"[@{i}]" for i in sorted(new)))
     nums_src = {n.replace(".", "").replace(",", "") for n in _NUM.findall(_CITE.sub("", src))}
-    return all(n.replace(".", "").replace(",", "") in nums_src for n in _NUM.findall(_CITE.sub("", text)))
+    extra = [n for n in _NUM.findall(_CITE.sub("", text)) if n.replace(".", "").replace(",", "") not in nums_src]
+    if extra:
+        probs.append("cifre non presenti nel testo di partenza: " + ", ".join(dict.fromkeys(extra[:6])))
+    return "; ".join(probs)
 
 
 # --- Appunti ------------------------------------------------------------------------------------------------
