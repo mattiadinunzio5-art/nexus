@@ -15,6 +15,7 @@ export const CLAIM: Record<ClaimType, { label: string; tone: BadgeTone }> = {
   hypothesis: { label: 'Ipotesi', tone: 'warn' },
   estimate: { label: 'Stima', tone: 'warn' },
   missing: { label: 'Dato mancante', tone: 'bad' },
+  to_verify: { label: 'Da verificare', tone: 'warn' },
 };
 
 export const VERIFICATION: Record<VerificationStatus, { label: string; tone: BadgeTone }> = {

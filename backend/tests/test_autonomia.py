@@ -238,11 +238,14 @@ def test_methodology_mode_line_is_honest():
 
     from nexus.services.studio import _mode_line
 
-    ai_fail = N(executor="ai", status="failed")
-    ai_ok = N(executor="ai", status="executed")
+    ai_fail = N(executor="ai", status="failed", provider="", model="")
+    ai_ok = N(executor="ai", status="executed", provider="groq", model="")
     assert "nessuna richiesta è riuscita" in _mode_line(N(mode="ai", provider="groq", model="m", steps=[ai_fail]))
     assert "mista" in _mode_line(N(mode="ai", provider="groq", model="m", steps=[ai_ok, ai_fail]))
     assert _mode_line(N(mode="ai", provider="groq", model="", steps=[ai_ok])) == "- Modalità: AI (groq)"
+    # il modello dichiarato è quello che ha risposto davvero (es. la riserva Gemini)
+    gem = N(executor="ai", status="executed", provider="openai-compatible", model="gemini-3.5-flash-lite")
+    assert "gemini-3.5-flash-lite" in _mode_line(N(mode="ai", provider="openai-compatible", model="gpt-oss", steps=[gem]))
 
 
 def test_war_room_uses_only_project_events(client):
@@ -264,4 +267,65 @@ def test_war_room_uses_only_project_events(client):
     runner.step = lambda *a, **k: None
     evidence, _ = runner.research({"search_queries": ["Fondo sociale europeo"], "terms": ["fondo", "sociale", "europeo", "riforma"]})
     assert [e["ref"]["event_id"] for e in evidence if e["kind"] == "event"] == [e_in]
+    db.close()
+
+
+
+def test_citations_are_deduplicated_and_articles_linked():
+    from nexus.agents.workflow import link_article_sources
+
+    ev = [{"id": "E1", "kind": "passage", "text": "Decisione 71/66: richiama l'articolo 123 del Trattato.", "ref": {"document_id": 2}},
+          {"id": "E2", "kind": "passage", "text": "Articolo 123\nÈ istituito un Fondo sociale europeo...", "ref": {"document_id": 1}}]
+    claims = [{"text": "L'art. 123 istituisce il Fondo.", "type": "documented_fact", "evidence": ["E1"]}]
+    assert link_article_sources(claims, ev) == 1 and claims[0]["evidence"] == ["E2", "E1"]
+
+
+def test_evidence_class_heuristic():
+    from types import SimpleNamespace as N
+
+    from nexus.services.studio import classify_evidence
+
+    assert classify_evidence(N(source_type="document", title="Regolamento CEE 2052-88 (1988)")) == "primary"
+    assert classify_evidence(N(source_type="document", title="Hansard 11-5-1976 EEC Social Fund")) == "primary"
+    assert classify_evidence(N(source_type="web", title="BMAS esf.de History of the ESF")) == "secondary"
+    assert classify_evidence(N(source_type="other", title="Appunti")) == ""
+
+
+def test_discovery_textual_reference_states_chronology():
+    from types import SimpleNamespace as N
+
+    from nexus.discovery import connections as cx
+
+    a = N(id=1, title="Soppressione dei contributi", start_year=1970, end_year=None, start_month=None, end_month=None, causes="", description="", economic_implications="",
+          countries=[], categories=[], source_links=[], knowledge=[])
+    b = N(id=2, title="Conclusione delle attività", start_year=1976, end_year=None, start_month=None, end_month=None, causes="Dopo la Soppressione dei contributi",
+          description="", economic_implications="", countries=[], categories=[], source_links=[], knowledge=[])
+    c = cx._event_pair(None, b, a, set(), lambda *_: ("low", [], []))
+    assert c is not None and "(1970)" in c.explanation and "«Soppressione dei contributi» viene prima di 6 anni" in c.explanation
+
+
+def test_war_room_covers_every_project_document_and_rechecks_missing(client):
+    from nexus.agents import workflow
+    from nexus.models import ResearchRun, User
+
+    long_txt = "".join(f"Paragrafo {i}. Il Fondo sociale europeo nel 1988 riforma i Fondi strutturali e il loro bilancio.\n\n" for i in range(60))
+    d1 = client.post("/api/documents", files={"file": ("reg.txt", long_txt.encode())}, data={"title": "Regolamento 2052-88", "category": "source_material"}).json()
+    d2 = client.post("/api/documents", files={"file": ("tratt.txt", "Articolo 123\nÈ istituito un Fondo sociale europeo per i lavoratori.\n".encode())},
+                     data={"title": "Trattato CEE artt 123-128 (1957)", "category": "source_material"}).json()
+    pid = client.post("/api/projects", json={"title": "FSE", "research_question": "FSE?"}).json()["id"]
+    for d in (d1, d2):
+        assert client.post(f"/api/projects/{pid}/items", json={"item_type": "document", "item_id": d["id"]}).status_code == 201
+    db = client.app.state.database.session_factory()
+    user = db.query(User).order_by(User.id).first()
+    run = ResearchRun(owner_id=user.id, project_id=pid, question="Fondi strutturali 1988 bilancio", mode="local")
+    db.add(run)
+    db.commit()
+    r = workflow.Runner.__new__(workflow.Runner)
+    r.db, r.user, r.run, r.settings, r.client = db, user, run, client.app.state.settings, None
+    r.step = lambda *a, **k: None
+    evidence, _ = r.research({"search_queries": ["Fondi strutturali 1988 bilancio"], "terms": ["fondi", "strutturali"]})
+    docs = [e["ref"]["document_id"] for e in evidence if e["kind"] == "passage"]
+    assert d2["id"] in docs and docs.count(d1["id"]) <= workflow.PER_DOC
+    claims = [{"type": "missing", "text": "Manca il testo del Trattato CEE del 1957 (artt. 123-128).", "evidence": []}]
+    assert r._recheck_missing(claims, evidence) == 1 and claims[0]["type"] == "to_verify" and "Trattato" in claims[0]["note"]
     db.close()

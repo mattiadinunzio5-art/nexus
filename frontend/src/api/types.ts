@@ -274,7 +274,7 @@ export interface RetrievalResult {
   hits: RetrievalHit[];
 }
 
-export type ClaimType = 'documented_fact' | 'interpretation' | 'hypothesis' | 'estimate' | 'missing';
+export type ClaimType = 'documented_fact' | 'interpretation' | 'hypothesis' | 'estimate' | 'missing' | 'to_verify';
 
 export interface Claim {
   type: ClaimType;
