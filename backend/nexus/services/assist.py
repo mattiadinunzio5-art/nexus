@@ -165,6 +165,22 @@ _YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b")
 EXTRACT_BATCH_CHARS = 4000
 
 
+def _reuse_existing_entities(db: Session, user: User, out: dict) -> int:
+    """Entità proposte già presenti (nome o alias normalizzati): si usa il nome esistente anche nelle relazioni."""
+    from ..discovery.kg import find_entity
+
+    renamed: dict[str, str] = {}
+    for en in out["entities"]:
+        dup = find_entity(db, user, en["name"], en["entity_type"])
+        if dup is not None:
+            renamed[_norm(en["name"])] = dup.name
+            en["existing_id"], en["name"] = dup.id, dup.name
+    for r in out["relations"]:
+        r["source"] = renamed.get(_norm(r["source"]), r["source"])
+        r["target"] = renamed.get(_norm(r["target"]), r["target"])
+    return len(renamed)
+
+
 def _link_same_passage(out: dict) -> int:
     """Entità senza relazioni proposte → «involved_in» verso gli eventi proposti dallo stesso passaggio.
 
@@ -285,6 +301,7 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
             continue
         out["relations"].append({"source": str(it["source"])[:200], "target": str(it["target"])[:200], "relation_type": it["relation_type"],
                                  "quote": str(it["quote"]).strip(), "chunk_id": c.id, "locator": c.locator})
+    reused = _reuse_existing_entities(db, user, out)
     linked = _link_same_passage(out)
     conflicts = _event_conflicts(db, user, out["events"])
     activity.record(db, user=user, actor="ai", action="documents.extract", entity_type="document", entity_id=doc.id,
@@ -294,6 +311,9 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
             "Gli eventi aggiunti restano «da verificare».")
     if dropped:
         note += f" {dropped} proposte scartate perché il passaggio citato non si ritrova nel documento o i dati non erano validi."
+    if reused:
+        note += (f" {reused} entità esistono già nel grafo (stesso nome o alias): sono indicate con il nome già in uso, così le "
+                 "relazioni si collegano a quelle invece di creare doppioni.")
     if linked:
         note += (f" {linked} relazioni «coinvolto in» sono state aggiunte da NEXUS tra entità ed eventi citati nello stesso passaggio "
                  "(stessa frase di prova), per non lasciare entità isolate nel grafo.")

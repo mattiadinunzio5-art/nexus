@@ -936,7 +936,7 @@ def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> l
         except llm.ProviderError as exc:
             notes.append(f"- Stesura AI di «{key}» non riuscita ({str(exc)[:120]}): resta il testo del motore.")
             continue
-        if not _faithful(src, text):
+        if not _faithful(src + "\n" + question, text):  # cifre ammesse: quelle del testo e della domanda
             notes.append(f"- Stesura AI di «{key}» scartata dai controlli (citazioni o cifre non corrispondenti): resta il testo del motore.")
             continue
         body[key] = text + "\n\n[Testo redatto dal modello AI di NEXUS sulle sole evidenze della ricerca; citazioni e cifre controllate.]"
@@ -946,7 +946,7 @@ def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> l
             res = client.complete(system, f"Domanda di ricerca: {question}\n\nScrivi un abstract di 4-6 frasi, senza citazioni, "
                                            f"basato solo su queste conclusioni:\n{body['conclusions']}", 800)
             text = res.text.strip()
-            if text and _faithful(body["conclusions"], text, citations=False):
+            if text and _faithful(body["conclusions"] + "\n" + question, text, citations=False):
                 body["abstract"] = text + "\n\n[Abstract generato dal modello AI di NEXUS dalle conclusioni controllate]"
                 notes.append("- Abstract: modello AI di NEXUS, dalle conclusioni.")
         except llm.ProviderError:
@@ -954,10 +954,14 @@ def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> l
     return notes
 
 
+def _cited_ids(text: str) -> set[str]:
+    return set(re.findall(r"\[@(\d+)", text))
+
+
 def _faithful(src: str, text: str, citations: bool = True) -> bool:
     if not text or len(text) < 40:
         return False
-    if citations and set(_CITE.findall(text)) != set(_CITE.findall(src)):
+    if citations and _cited_ids(text) != _cited_ids(src):  # stesse fonti; la collocazione può essere riscritta
         return False
     nums_src = {n.replace(".", "").replace(",", "") for n in _NUM.findall(_CITE.sub("", src))}
     return all(n.replace(".", "").replace(",", "") in nums_src for n in _NUM.findall(_CITE.sub("", text)))

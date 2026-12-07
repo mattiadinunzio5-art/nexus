@@ -621,7 +621,7 @@ export const EN: Record<string, string> = {
   'Nessuno.': 'None.',
   'Nessuna.': 'None.',
   'Aggiunto all\'archivio storico': 'Added to the historical archive',
-  'Aggiunta al grafo': 'Added to the graph',
+  'Aggiunta al grafo': 'Added to the graph', 'Già nel grafo': 'Already in the graph',
   ' Il documento non ha una scheda bibliografica: le relazioni saranno ipotesi AI da verificare.': ' The document has no bibliographic record: relations will be AI hypotheses to verify.',
   'AI per tutti gli utenti (amministratore)': 'AI for all users (administrator)',
   'Condividi il tuo provider AI: chi non ne ha configurato uno userà il tuo, con un limite giornaliero di richieste a testa. La chiave resta sul server e non viene mai mostrata agli utenti; i costi del provider sono a tuo carico.': 'Share your AI provider: anyone who has not set one up will use yours, with a daily request limit each. The key stays on the server and is never shown to users; the provider\'s costs are yours.',

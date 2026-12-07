@@ -329,3 +329,28 @@ def test_war_room_covers_every_project_document_and_rechecks_missing(client):
     claims = [{"type": "missing", "text": "Manca il testo del Trattato CEE del 1957 (artt. 123-128).", "evidence": []}]
     assert r._recheck_missing(claims, evidence) == 1 and claims[0]["type"] == "to_verify" and "Trattato" in claims[0]["note"]
     db.close()
+
+
+def test_paragraph_locator_counts_as_position_and_faithful_accepts_rewritten_locator():
+    from nexus.services.studio import _faithful
+    from nexus.studio.trace import _PAGE
+
+    assert _PAGE.search("§ 1–8") and _PAGE.search("art. 123")
+    src = "Il Fondo fu riformato nel 1971 [@5, § 1–8] e nel 1988 [@7, art. 3]."
+    assert _faithful(src, "Le riforme del 1971 [@5] e del 1988 [@7, art. 3] cambiarono il Fondo in profondità.")
+    assert not _faithful(src, "Nel 1983 il Fondo fu riformato [@5] [@7], con effetti sul bilancio dell'epoca.")
+    assert _faithful(src + "\nDomanda: dal 1957 al 1988?", "Dal 1957 al 1988 il Fondo cambiò: riforme nel 1971 [@5] e 1988 [@7].")
+
+
+def test_extraction_reuses_existing_entity_names(client):
+    from nexus.models import User
+    from nexus.services.assist import _reuse_existing_entities
+
+    client.post("/api/graph/entities", json={"name": "Consiglio delle Comunità europee", "entity_type": "organization"})
+    db = client.app.state.database.session_factory()
+    user = db.query(User).order_by(User.id).first()
+    out = {"entities": [{"name": "consiglio delle comunità europee", "entity_type": "organization"}],
+           "relations": [{"source": "consiglio delle comunità europee", "target": "Regolamento 2052/88", "relation_type": "involved_in"}]}
+    assert _reuse_existing_entities(db, user, out) == 1
+    assert out["entities"][0]["existing_id"] and out["relations"][0]["source"] == "Consiglio delle Comunità europee"
+    db.close()

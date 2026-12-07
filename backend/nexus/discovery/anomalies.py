@@ -82,7 +82,8 @@ def series_anomalies(series: list[Series], events: list[HistoricalEvent], skippe
                 alts.insert(0, "Un evento reale non ancora registrato nel tuo archivio")
             out.append(AnomalyCandidate(
                 kind="series_change", title=f"Variazione anomala in «{s.name}» ({a['date'][:7]})",
-                what_changed=f"Variazione di {a['change']:+.4g} {s.unit} rispetto al periodo precedente",
+                what_changed=(f"Variazione di {a['change']:+.4g} punti percentuali rispetto al periodo precedente" if (s.unit or "").strip() in ("%", "percent", "per cent")
+                              else f"Variazione di {a['change']:+.4g} {s.unit} rispetto al periodo precedente"),
                 reference=(f"Variazione percentuale tipica della serie: mediana {med * 100:+.3g}%, dispersione robusta (MAD) {mad * 100:.3g} punti; z robusto {a['z']:+.1f}"
                            if pct else f"Variazione tipica della serie: mediana {med:+.4g}, dispersione robusta (MAD) {mad:.4g}; z robusto {a['z']:+.1f}"),
                 period=a["date"], data={"date": a["date"], "change": a["change"], "z": a["z"], "unit": s.unit, "source": s.source_label},

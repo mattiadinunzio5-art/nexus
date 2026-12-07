@@ -64,6 +64,7 @@ class RateLimited(Exception):
 
 
 MAX_PASSAGES = 16   # evidenze testuali per ricerca
+COVERAGE_EXTRA = 6  # posti in più riservati ai documenti del progetto non ancora rappresentati
 PER_DOC = 3         # passaggi massimi dallo stesso documento nella prima passata
 PASSAGE_CHARS = 1200
 _ART = re.compile(r"\b(?:art(?:icol[oi])?|article)\.?\s*(\d{1,3})", re.I)
@@ -168,8 +169,8 @@ class Runner:
         doc_ids = self.run.options.get("document_ids") or (sorted(scope["document"]) if scope and scope["document"] else None)
         per_doc: Counter = Counter()
 
-        def add(p, cap: int) -> None:
-            if p.chunk_id in seen_chunks or len(seen_chunks) >= MAX_PASSAGES or per_doc[p.document_id] >= cap:
+        def add(p, cap: int, total: int = MAX_PASSAGES) -> None:
+            if p.chunk_id in seen_chunks or len(seen_chunks) >= total or per_doc[p.document_id] >= cap:
                 return
             seen_chunks.add(p.chunk_id)
             per_doc[p.document_id] += 1
@@ -187,11 +188,11 @@ class Runner:
         if doc_ids:
             q_all = " ".join([self.run.question, *plan.get("search_queries", [])[1:3]])
             for did in doc_ids:
-                if per_doc[did] or len(seen_chunks) >= MAX_PASSAGES:
+                if per_doc[did] or len(seen_chunks) >= MAX_PASSAGES + COVERAGE_EXTRA:
                     continue
                 passages, _ = research.retrieve(self.db, self.user, self.settings, q_all, "hybrid", 1, [did])
                 for p in (passages or self._best_chunk(did, q_all, plan.get("terms", [])))[:1]:
-                    add(p, PER_DOC)
+                    add(p, PER_DOC, MAX_PASSAGES + COVERAGE_EXTRA)
         # Eventi: punteggio = numero di termini della domanda presenti in titolo/descrizione.
         tset = set(plan.get("terms", []))
         scored = []
