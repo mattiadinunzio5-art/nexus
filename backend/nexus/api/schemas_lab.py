@@ -15,6 +15,7 @@ class Titled(BaseModel):
     """Ogni simulazione può avere un titolo scelto dall'utente (altrimenti quello predefinito del modello)."""
 
     title: str | None = Field(default=None, max_length=300)
+    project_id: int | None = Field(default=None, description="Progetto a cui collegare la simulazione")
 
 
 class GBMIn(Titled):
@@ -147,7 +148,7 @@ class SectorIn(Titled):
     pessimistic: dict[str, float] = Field(default_factory=dict, max_length=12)
 
     def base_params(self) -> dict:
-        return self.model_dump(exclude={"title", "unit", "optimistic", "pessimistic"})
+        return self.model_dump(exclude={"title", "unit", "optimistic", "pessimistic", "project_id"})
 
 
 Share = Field(ge=-1, le=1)
@@ -203,6 +204,7 @@ class SimulationRename(BaseModel):
 
 class SimulationOut(ORMModel):
     id: int
+    project_id: int | None = None
     kind: str
     title: str
     params: dict

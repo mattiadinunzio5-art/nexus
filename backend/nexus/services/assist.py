@@ -429,3 +429,73 @@ def extract_from_document(db: Session, user: User, settings: Settings, document_
     if failures:
         note += f" {len(failures)} parti del documento su {len(batches)} non sono state lette dall'AI ({failures[0][:120]})."
     return {"provider": client.provider, "model": client.model, "document_id": doc.id, **out, "note": note}
+
+
+def apply_proposals(db: Session, user: User, document_id: int, out: dict) -> dict:
+    """Aggiunge in blocco le proposte già controllate da NEXUS (citazione ritrovata, anno nella frase, doppioni riuniti).
+
+    Gli eventi entrano «da verificare», collegati alla scheda del documento e al suo progetto; le entità già presenti
+    non vengono ricreate; le relazioni usano i nomi delle entità e degli eventi appena aggiunti o esistenti."""
+    from ..api.schemas_history import EntityIn, EventIn, RelationIn
+    from ..discovery.kg import event_entity, find_entity
+    from . import graph, history, project_scope
+    from .documents import get_document
+
+    doc = get_document(db, user, document_id)
+    ids: dict[str, int] = {}
+    added = {"events": 0, "entities": 0, "relations": 0}
+    errors: list[str] = []
+    for ev in out.get("events", []):
+        if ev.get("conflict"):
+            errors.append(f"evento «{ev['title']}» non aggiunto: {ev['conflict']}")
+            continue
+        try:
+            e = history.create_event(db, user, EventIn(
+                title=ev["title"], start_year=ev["start_year"], start_month=ev.get("start_month"), start_day=ev.get("start_day"),
+                end_year=ev.get("end_year"), countries=ev.get("countries", []), description=ev.get("description", ""),
+                reliability="unverified",
+                reliability_note=f"Proposto dall'AI dal documento «{doc.title}»{', ' + ev['locator'] if ev.get('locator') else ''}: «{ev['quote']}»"[:2000]))
+            if doc.source_id:
+                history.link_source(db, user, e.id, doc.source_id, ev.get("locator") or "", "")
+            if doc.project_id:
+                project_scope.add(db, user, doc.project_id, "event", e.id)
+            ent = event_entity(db, e.id)
+            if ent is not None:
+                ids[_norm(ev["title"])] = ent.id
+            added["events"] += 1
+        except Exception as exc:  # noqa: BLE001 - una voce non valida non ferma le altre
+            db.rollback()
+            errors.append(f"evento «{ev.get('title', '')}»: {exc}")
+    for en in out.get("entities", []):
+        try:
+            if en.get("existing_id"):
+                ids[_norm(en["name"])] = en["existing_id"]
+                continue
+            x = graph.create_entity(db, user, EntityIn(name=en["name"], entity_type=en["entity_type"], document_id=doc.id,
+                                                       description=f"Dal documento «{doc.title}»: «{en['quote']}»"[:10000]))
+            ids[_norm(en["name"])] = x.id
+            added["entities"] += 1
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            dup = find_entity(db, user, en.get("name", ""), en.get("entity_type"))
+            if dup is not None:
+                ids[_norm(en["name"])] = dup.id
+            else:
+                errors.append(f"entità «{en.get('name', '')}»: {exc}")
+    for r in out.get("relations", []):
+        a = ids.get(_norm(r["source"])) or getattr(find_entity(db, user, r["source"]), "id", None)
+        b = ids.get(_norm(r["target"])) or getattr(find_entity(db, user, r["target"]), "id", None)
+        if not a or not b or a == b:
+            errors.append(f"relazione «{r['source']} → {r['target']}»: entità non trovate")
+            continue
+        try:
+            graph.create_relation(db, user, RelationIn(
+                source_entity_id=a, target_entity_id=b, relation_type=r["relation_type"],
+                provenance="sourced" if doc.source_id else "ai_hypothesis", source_id=doc.source_id, chunk_id=r.get("chunk_id"),
+                evidence_note=f"«{r['quote']}»{' — ' + r['locator'] if r.get('locator') else ''}"[:2000]))
+            added["relations"] += 1
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            errors.append(f"relazione «{r['source']} → {r['target']}»: {exc}")
+    db.commit()
+    return {"added": added, "skipped": errors[:30]}

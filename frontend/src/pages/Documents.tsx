@@ -244,7 +244,20 @@ function ProposalsCard({ doc }: { doc: DocumentInfo }) {
     return found.find((e) => e.name.trim().toLowerCase() === name.trim().toLowerCase())?.id;
   }
   const where = (p: { locator: string; quote: string }) => <p className="mt-1 text-[11px] italic text-steel-500">«{p.quote}»{p.locator ? ` — ${p.locator}` : ''}</p>;
+  // Le voci ancora da aggiungere, nell'ordine della pagina (eventi, entità, relazioni): «Aggiungi tutte» le esegue in fila.
+  const pending: [string, () => Promise<string>][] = [];
+  const [bulk, setBulk] = useState(false);
+  async function addAll() {
+    setBulk(true); setErr(undefined);
+    const errors: string[] = [];
+    for (const [k, fn] of pending) {
+      try { mark(k, await fn()); } catch (e) { errors.push(e instanceof ApiError ? e.message : String(e)); }
+    }
+    if (errors.length) setErr(`${errors.length} voci non aggiunte: ${errors[0]}`);
+    setBulk(false);
+  }
   const action = (k: string, fn: () => Promise<string>) => (
+    (!done[k] && pending.push([k, fn])),
     done[k] ? <span className="text-xs text-ok">{done[k]}</span> : (
       <Button className="py-1 text-xs" onClick={async () => { setErr(undefined); try { mark(k, await fn()); } catch (e) { setErr(e instanceof ApiError ? e.message : String(e)); } }}>Aggiungi</Button>
     )
@@ -256,6 +269,9 @@ function ProposalsCard({ doc }: { doc: DocumentInfo }) {
         setBusy(true); setErr(undefined);
         try { setRes(await api.extractFromDocument(doc.id)); setDone({}); } catch (e) { setErr(e instanceof ApiError ? e.message : String(e)); } finally { setBusy(false); }
       }}>{busy ? 'Lettura in corso…' : res ? 'Proponi di nuovo' : 'Proponi eventi ed entità'}</Button>
+      {res && (res.events.length + res.entities.length + res.relations.length > 0) && (
+        <Button className="ml-2" disabled={bulk} onClick={addAll}>{bulk ? 'Aggiunta in corso…' : 'Aggiungi tutte le proposte'}</Button>
+      )}
       {err && <p role="alert" className="mt-2 text-sm text-bad">{err}</p>}
       {res && (
         <div className="mt-3 grid grid-cols-1 gap-4 lg:grid-cols-3">

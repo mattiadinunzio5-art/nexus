@@ -154,6 +154,34 @@ function ProjectDesign({ p }: { p: Project }) {
   );
 }
 
+/** Estrae e aggiunge le proposte AI da tutti i documenti del progetto, uno alla volta, con l'avanzamento. */
+function ExtractAll({ projectId }: { projectId: number }) {
+  const [log, setLog] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  async function go() {
+    setBusy(true); setLog([]);
+    const docs = await api.projectItems(projectId, 'document');
+    for (const [i, d] of docs.entries()) {
+      setLog((l) => [...l, `${i + 1}/${docs.length} «${d.label}»: lettura…`]);
+      try {
+        const r = await api.extractFromDocument(d.id, true);
+        const a = r.applied?.added;
+        setLog((l) => [...l.slice(0, -1), `${i + 1}/${docs.length} «${d.label}»: ${a ? `${a.events} eventi, ${a.entities} entità, ${a.relations} relazioni aggiunte` : 'fatto'}`]);
+      } catch (e) {
+        setLog((l) => [...l.slice(0, -1), `${i + 1}/${docs.length} «${d.label}»: ${e instanceof ApiError ? e.message : String(e)}`]);
+      }
+    }
+    setBusy(false);
+  }
+  return (
+    <div className="mt-2 text-sm">
+      <Button className="py-1 text-xs" disabled={busy} onClick={go}>{busy ? 'Estrazione in corso…' : 'Estrai eventi ed entità da tutti i documenti'}</Button>
+      <p className="mt-1 text-[11px] text-steel-500">Gli eventi entrano «da verificare», con la frase del documento che li sostiene.</p>
+      {log.length > 0 && <ul className="mt-1 space-y-0.5 text-xs text-steel-300">{log.map((x, i) => <li key={i}>{x}</li>)}</ul>}
+    </div>
+  );
+}
+
 function SharePanel({ projectId }: { projectId: number }) {
   const members = useAsync(() => api.members(projectId), [projectId]);
   const [email, setEmail] = useDraft(`project.${projectId}.shareEmail`, '');
@@ -369,6 +397,7 @@ export function ProjectsPage() {
                     </div>
                     {p.description && <p className="mt-1 whitespace-pre-line text-sm text-steel-400">{p.description}</p>}
                     <ProjectDesign p={p} />
+                    <ExtractAll projectId={p.id} />
                     <p className="mt-2 text-[11px] text-steel-500">
                       Creato {formatDateTime(p.created_at)} · Aggiornato {formatDateTime(p.updated_at)}
                     </p>

@@ -14,7 +14,13 @@ from . import activity, finance
 
 
 def _save(db: Session, user: User, res: M.SimulationResult, params: dict) -> SimulationRun:
-    run = SimulationRun(owner_id=user.id, kind=res.kind, title=res.title[:300], params=params, result=res.to_dict(), counterfactual=res.counterfactual)
+    pid = params.get("project_id") if isinstance(params, dict) else None
+    if pid is not None:
+        from . import sharing
+
+        sharing.require(db, user, pid, "editor")  # solo un progetto in cui l'utente può scrivere
+    run = SimulationRun(owner_id=user.id, project_id=pid, kind=res.kind, title=res.title[:300], params=params, result=res.to_dict(),
+                        counterfactual=res.counterfactual)
     db.add(run)
     db.flush()
     activity.record(db, user=user, actor="user", action="simulation.run", entity_type="simulation", entity_id=run.id,
@@ -52,7 +58,7 @@ def run(db: Session, user: User, kind: str, data, settings=None) -> SimulationRu
         res = _guard(lambda: M.monte_carlo_bootstrap(s.name, [d for d, _ in obs], [v for _, v in obs], analytics.PERIODS_PER_YEAR[s.frequency],
                                                      data.years, data.n_paths, data.block, data.seed, limits=lim, freq=s.frequency))
     elif kind == "debt":
-        res = _guard(lambda: M.debt_dynamics(**{k: v for k, v in params.items() if k != "title"}, limits=lim))
+        res = _guard(lambda: M.debt_dynamics(**{k: v for k, v in params.items() if k not in ("title", "project_id")}, limits=lim))
     elif kind == "sensitivity":
         b = data.base.model_dump()
         base = {k: b[k] for k in ("d0", "r_eff0", "r_market", "avg_maturity", "g", "pb", "years")}

@@ -420,6 +420,27 @@ def check(db: Session, user: User, report_id: int) -> ReportCheck:
                        cited_sources=len([1 for s in bib if s.id in set(citations.cited_ids([x.body for x in r.sections]))]), bibliography_size=len(bib), embed_problems=problems, warnings=warnings)
 
 
+_AMOUNT = re.compile(r"(\d+(?:[.,]\d+)?)\s*(miliardi|milioni|billion|million)\s+(?:di\s+)?(dollari|lire|ecu|marchi|sterline|dollars|pounds)", re.I)
+
+
+def figure_conflicts(text: str) -> list[str]:
+    """Importi della stessa unità (es. «miliardi di dollari») con valori diversi nel testo: vanno spiegati o scelti.
+
+    Si confrontano solo i totali più grandi per unità (gli importi minori sono di solito parti del totale): due totali
+    che differiscono di oltre il 5% sono un conflitto da chiarire, come «12,7» e «14 miliardi di dollari» per lo stesso piano."""
+    by_unit: dict[str, set[float]] = {}
+    for m in _AMOUNT.finditer(text or ""):
+        unit = f"{m.group(2).lower()} di {m.group(3).lower()}"
+        by_unit.setdefault(unit, set()).add(float(m.group(1).replace(",", ".")))
+    out = []
+    for unit, vals in by_unit.items():
+        top = sorted(vals, reverse=True)
+        big = [v for v in top if v >= top[0] * 0.75]  # valori dello stesso ordine del massimo
+        if len(big) >= 2 and big[0] > big[-1] * 1.05:
+            out.append(f"{', '.join(f'{v:g}' for v in sorted(big))} {unit}")
+    return out
+
+
 def _content_coverage(db: Session, user: User, r: Report) -> list[CheckItem]:
     """Per i rapporti di una ricerca: ogni documento raccolto è trattato nel testo e ogni sotto-domanda ha una risposta."""
     from ..research.text import terms
@@ -438,6 +459,7 @@ def _content_coverage(db: Session, user: User, r: Report) -> list[CheckItem]:
             if d is not None and d.source_id:
                 docs[d.source_id] = d.title
     missing_docs = [t for sid, t in docs.items() if sid not in cited]
+    conflicts = figure_conflicts("\n".join(sec.body for sec in r.sections if sec.key not in ("evidence", "methodology")))
     limits = next((sec.body for sec in r.sections if sec.key == "limitations"), "")
     to_verify = [ln.removeprefix("- [Da verificare] ") for ln in limits.splitlines() if ln.startswith("- [Da verificare]")]
     words = set(terms(text))
@@ -457,6 +479,10 @@ def _content_coverage(db: Session, user: User, r: Report) -> list[CheckItem]:
                   f"{len(run.plan.get('sub_questions', []))} sotto-domande trattate"),
         # Dati puntuali presi solo da fonti secondarie o «dati mancanti» che i documenti sembrano contenere: finché
         # restano nei Limiti come «[Da verificare]», il rapporto non è pronto (pronto deve voler dire controllato).
+        CheckItem(key="run_approved", label="La ricerca da cui nasce il rapporto è approvata", ok=run.status == "approved", blocking=True,
+                  detail="Approvata" if run.status == "approved" else "Ricerca non ancora approvata nella War Room"),
+        CheckItem(key="figures_consistent", label="Nessuna cifra in conflitto per la stessa grandezza", ok=not conflicts, blocking=False,
+                  detail=("Da spiegare: " + " | ".join(conflicts[:3])) if conflicts else "Nessun conflitto rilevato"),
         CheckItem(key="content_to_verify", label="Nessun dato resta «da verificare» sulle fonti", ok=not to_verify, blocking=True,
                   detail=(f"{len(to_verify)} da controllare (sezione Limiti): " + " | ".join(t[:90] for t in to_verify[:3])) if to_verify
                   else "Nessun dato in sospeso"),
@@ -904,11 +930,11 @@ def _evidence_list(evidence: list[dict], source_of: dict, cite) -> str:
     return "\n".join(lines)
 
 
-def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Report:
+def from_research_run(db: Session, user: User, run_id: int, settings=None, draft_unapproved: bool = False) -> Report:
     run = db.get(ResearchRun, run_id)
     if run is None or run.owner_id != user.id:
         raise NotFoundError("Ricerca non trovata.")
-    if run.status != "approved":
+    if run.status != "approved" and not (draft_unapproved and run.status == "awaiting_approval"):
         raise ValidationFailedError("Solo una ricerca approvata può diventare un rapporto.",
                                     details={"status": run.status, "how": f"Approva la ricerca nella War Room (POST /api/research/runs/{run.id}/decision "
                                                                          "con decision «approve») e poi crea il rapporto."})
@@ -923,7 +949,7 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Re
 
     def where(e: dict) -> str:
         """Collocazione nel documento: l'articolo se il passaggio lo contiene, altrimenti la posizione registrata da NEXUS."""
-        m = re.search(r"(?im)^\s*(articolo|article|art\.)\s*(\d{1,3})\b", e.get("text", ""))
+        m = re.search(r"(?m)^\s*([Aa]rticolo|ARTICOLO|[Aa]rticle|ARTICLE|[Aa]rt\.)\s*(\d{1,3}|[IVXL]{1,7})\b", e.get("text", ""))
         if m:
             return f"art. {m.group(2)}"
         label = e.get("label", "")
@@ -956,7 +982,8 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None) -> Re
             f"- Evidenze raccolte: {len(run.evidence)} (documenti, eventi d'archivio, serie)",
             f"- Agenti: " + ", ".join(f"{s.agent} ({_step_label(s)})" for s in run.steps),
             _ai_calls_line(run),
-            f"- Approvata dall'utente il {run.decided_at:%d/%m/%Y}" if run.decided_at else "- Approvazione: n.d.",
+            (f"- Approvata dall'utente il {run.decided_at:%d/%m/%Y}" if run.decided_at else "- Approvazione: n.d.") if run.status == "approved"
+            else "- Ricerca NON ancora approvata dall'utente: bozza di lavoro, da approvare nella War Room prima dell'uso.",
         ]),
         "analysis": _analysis_text(claims, cite),
         "evidence": _evidence_list(run.evidence, source_of, cite),

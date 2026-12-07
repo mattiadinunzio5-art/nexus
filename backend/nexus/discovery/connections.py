@@ -216,6 +216,17 @@ def _candidate_event_pairs(events: list[HistoricalEvent], common_actors: set[str
     return sorted(pairs)
 
 
+def _same_fact(a: HistoricalEvent, b: HistoricalEvent) -> bool:
+    """Stesso giorno (o stesso mese e una parola specifica in comune nel titolo): con ogni probabilità lo stesso fatto."""
+    if a.start_year != b.start_year or not a.start_month or a.start_month != b.start_month:
+        return False
+    if a.start_day and a.start_day == b.start_day:
+        return True
+    wa = {w for w in terms(a.title) if len(w) > 4}
+    wb = {w for w in terms(b.title) if len(w) > 4}
+    return bool(wa & wb)
+
+
 def event_connections(db: Session, events: list[HistoricalEvent], known_pairs: set[frozenset]) -> list[Candidate]:
     out: list[Candidate] = []
     # Un attore presente in quasi tutti gli eventi (es. la banca centrale di riferimento) non distingue nulla:
@@ -242,6 +253,8 @@ def event_connections(db: Session, events: list[HistoricalEvent], known_pairs: s
     for a, b in pairs:
         if frozenset((("event", a.id), ("event", b.id))) in known_pairs:
             continue  # già collegati nel grafo: non è una scoperta
+        if _same_fact(a, b):
+            continue  # due schede dello stesso fatto (es. «Discorso di Harvard» e «Annuncio del Piano Marshall»): non è una connessione
         c = _event_pair(db, a, b, common_actors, grade)
         if c:
             kept.append((c, a, b))
@@ -402,8 +415,11 @@ def event_data_connections(db: Session, events: list[HistoricalEvent], series: l
                 source_ids=src_ids, score=min(abs(z), 10.0),
                 explanation=(f"Nei periodi {after.index[0].strftime('%Y' if s.frequency in ('A', 'annual', 'yearly') else '%Y-%m')}–"
                              f"{after.index[-1].strftime('%Y' if s.frequency in ('A', 'annual', 'yearly') else '%Y-%m')}, "
-                             f"successivi a «{e.title}» ({fmt_years(*event_span(e))}), la serie «{s.name}» registra una variazione insolita "
-                             f"({shown}, z robusto {z:+.1f}). "
+                             + (f"a partire dall'anno di «{e.title}» ({fmt_years(*event_span(e))}; con dati annuali o un evento senza mese "
+                                "non si può dire se la variazione viene prima o dopo l'evento)"
+                                if after.index[0].year == e.start_year and (s.frequency == "A" or not e.start_month)
+                                else f"successivi a «{e.title}» ({fmt_years(*event_span(e))})")
+                             + f", la serie «{s.name}» registra una variazione insolita ({shown}, z robusto {z:+.1f}). "
                              + ("Il valore dell'anno dell'evento non è compreso nel confronto. " if after.index[0].year > e.start_year else "")
                              + "La coincidenza temporale merita una verifica."),
                 caveats=[NOT_CAUSAL, _concurrent(pool, e, after.index[0].year, after.index[-1].year),

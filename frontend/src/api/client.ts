@@ -296,7 +296,7 @@ export const api = {
   researchSearch: (q: string, mode = 'hybrid', limit = 10) =>
     request<RetrievalResult>(`/research/search${qs({ q, mode, limit })}`),
   reviewSection: (reportId: number, sectionId: number) => request<SectionReview>(`/reports/${reportId}/sections/${sectionId}/review`, { method: 'POST' }),
-  extractFromDocument: (id: number) => request<DocumentProposals>(`/documents/${id}/extract`, { method: 'POST' }),
+  extractFromDocument: (id: number, apply = false) => request<DocumentProposals>(`/documents/${id}/extract${apply ? '?apply=true' : ''}`, { method: 'POST' }),
   ask: (question: string, document_ids?: number[], use_ai = false, project_id?: number) =>
     request<AskResult>('/research/ask', json('POST', { question, document_ids, use_ai, project_id })),
 
