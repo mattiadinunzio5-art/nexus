@@ -445,7 +445,9 @@ def transmission(db: Session, user: User, series_ids: list[int], labels: list[st
 
 def run_foresight(db: Session, user: User, variables: list[dict], horizon_years: float, triggers: list[str]) -> DiscoveryAnalysis:
     res = foresight.scenarios(db, user, variables, horizon_years, triggers)
-    title = "Scenari: " + ", ".join(v["name"][:40] for v in res["variables"]) + f" — {horizon_years:g} anni"
+    from .studio import _short
+
+    title = "Scenari: " + ", ".join(_short(v["name"], 60) for v in res["variables"]) + f" — {horizon_years:g} anni"
     return _save_analysis(db, user, "foresight", title, {"variables": variables, "horizon_years": horizon_years, "triggers": triggers}, res)
 
 

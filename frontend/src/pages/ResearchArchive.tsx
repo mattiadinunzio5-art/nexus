@@ -10,6 +10,7 @@ import { Field, Input, Select, Textarea } from '../components/ui/Form';
 import { PageHeader } from '../components/ui/PageHeader';
 import { EmptyState, ErrorBox, Loading } from '../components/ui/States';
 import { useContextPanel } from '../state/AppState';
+import { useScope } from '../state/Scope';
 
 function QuoteToReport({ text, passage }: { text: string; passage: RetrievalHit }) {
   const [open, setOpen] = useState(false);
@@ -110,6 +111,7 @@ export function AskResultView({ result }: { result: AskResult }) {
 export function ResearchArchivePage() {
   const [tab, setTab] = useStickyState<'ask' | 'search'>('research.tab', 'ask');
   const [question, setQuestion] = useStickyState('research.question', '');
+  const { projectId: scopeProject, mode: scopeMode } = useScope();
   const [query, setQuery] = useStickyState('research.query', '');
   const [mode, setMode] = useStickyState('research.mode', 'hybrid');
   const [useAi, setUseAi] = useState(false);
@@ -133,7 +135,7 @@ export function ResearchArchivePage() {
     setBusy(true);
     setError(undefined);
     try {
-      if (tab === 'ask') setAsk(await api.ask(question.trim(), undefined, useAi));
+      if (tab === 'ask') setAsk(await api.ask(question.trim(), undefined, useAi, scopeMode === 'project' ? scopeProject ?? undefined : undefined));
       else setSearch(await api.researchSearch(query.trim(), mode, 20));
     } catch (err) {
       setError(err as ApiError);

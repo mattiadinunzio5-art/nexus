@@ -138,6 +138,68 @@ def expand_tables(db: Session, user: User, passages: list[Passage], max_extra: i
     return passages + extra
 
 
+_NUMTOK = re.compile(r"(?<![\w.])\d[\d.,]*(?![\w])")
+
+
+_ROW = re.compile(r"([A-ZÀ-Ý][\w'’.*-]*(?:\s+(?:[a-zà-ÿ'’]{1,4}\s+)?[A-ZÀ-Ýa-zà-ÿ][\w'’.*-]*){0,3})\*?((?:\s+[-–]?\d[\d.,]*%?){2,12})")
+
+
+def _row_lines(text: str) -> list[str]:
+    """Righe di tabella: un'etichetta seguita da almeno due numeri (es. «Italia* 594 405 205 1 204»).
+
+    Nei segmenti le righe sono unite da spazi: le righe si riconoscono dal modello «nome + numeri», non dagli a capo."""
+    out = [ln for ln in (text or "").splitlines() if len(_NUMTOK.findall(ln)) >= 2 and len(ln) <= 240]
+    out += [m.group(0).strip() for m in _ROW.finditer(text or "")]
+    return list(dict.fromkeys(out))
+
+
+def expand_rows(db: Session, user: User, q: str, passages: list[Passage], document_ids: list[int] | None = None,
+                max_extra: int = 3) -> list[Passage]:
+    """Aggiunge i passaggi con righe di tabella che nominano i termini della domanda.
+
+    La ricerca a parole premia i passaggi discorsivi: una tabella («Italia* 594 405 205 1 204») ha pochissime parole
+    e resta fuori, e così nascono i falsi «dato mancante». Qui si leggono i passaggi dei documenti interessati (quelli
+    indicati o quelli già trovati) e si aggiungono quelli in cui una riga con numeri contiene un concetto della domanda.
+    """
+    from ..core import library
+    from ..research.answer import concepts
+    from ..research.text import stem, terms
+
+    docs = list(dict.fromkeys(document_ids or [p.document_id for p in passages]))[:20]
+    if not docs:
+        return passages
+    owners = library.visible_owner_ids(db, user)
+    forms = [f for _, fs in concepts(q) for f in fs if len(f) >= 4]
+    if not forms:
+        return passages
+    have = {p.chunk_id for p in passages}
+    rows = db.execute(
+        select(DocumentChunk, Document, Source)
+        .join(Document, Document.id == DocumentChunk.document_id)
+        .outerjoin(Source, Source.id == Document.source_id)
+        .where(DocumentChunk.document_id.in_(docs), DocumentChunk.owner_id.in_(owners))
+        .limit(4000)
+    ).all()
+    scored = []
+    for c, d, s in rows:
+        if c.id in have:
+            continue
+        best = 0
+        for ln in _row_lines(c.text):
+            words = {stem(w) for w in terms(ln)}
+            hit = sum(1 for f in set(forms) if f in words or any(w.startswith(f) for w in words if len(f) >= 5))
+            best = max(best, hit)
+        if best:
+            scored.append((best, c, d, s))
+    scored.sort(key=lambda x: (-x[0], x[1].ordinal))
+    low = min((p.score for p in passages), default=0.0)
+    extra = []
+    for _, c, d, s in scored[:max_extra]:
+        label = format_citation(s) if s else f"{d.title}" + (f" — {d.author}" if d.author else "") + " [documento senza scheda bibliografica]"
+        extra.append(Passage(c.id, d.id, d.title, c.page, c.locator, c.text, round(low * 0.85, 4), c.injection_flag, label))
+    return passages + extra
+
+
 def to_hit(q: str, p: Passage, top: float | None = None) -> RetrievalHit:
     found, missing = concept_hits(q, p.text)
     sup, best = sentence_support(q, p.text)
@@ -178,7 +240,38 @@ AI_DISCLAIMER = (
 )
 
 
-def ask(db: Session, user: User, settings: Settings, question: str, document_ids: list[int] | None, limit: int, use_ai: bool = False) -> AskOut:
+def series_context(db: Session, user: User, project_id: int, question: str, max_series: int = 4) -> list[dict]:
+    """Le serie del progetto lette nella finestra della domanda (anni nominati ± 1): valori veri, non medie."""
+    from ..agents.workflow import WINDOW_VALUES, fmt_num, question_window
+    from ..models import Series
+    from . import project_scope
+
+    window = question_window(question)
+    out = []
+    for s in db.scalars(select(Series).where(project_scope.scope_filter(db, user, Series, "series", project_id)).limit(max_series)):
+        vals = [(o.date, o.value) for o in s.observations if o.value is not None
+                and (window is None or (o.date[:4].isdigit() and window[0] <= int(o.date[:4]) <= window[1]))]
+        if not vals:
+            continue
+        step = max(1, -(-len(vals) // WINDOW_VALUES))
+        shown = vals[::step] + ([vals[-1]] if (len(vals) - 1) % step else [])
+        cut = 7 if s.frequency in ("M", "W", "D", "Q") else 4
+        span = f"{window[0]}–{window[1]}" if window else f"{vals[0][0][:4]}–{vals[-1][0][:4]}"
+        text = (f"Serie «{s.name}» ({s.unit or 'unità n.d.'}), valori {span}: "
+                + ", ".join(f"{d[:cut]}: {fmt_num(v)}" for d, v in shown) + ".")
+        out.append({"label": f"Serie: {s.name} — {s.source_label}", "text": text})
+    return out
+
+
+def ask(db: Session, user: User, settings: Settings, question: str, document_ids: list[int] | None, limit: int, use_ai: bool = False,
+        project_id: int | None = None) -> AskOut:
+    series_ctx: list[dict] = []
+    if project_id is not None:
+        from . import project_scope
+
+        if not document_ids:
+            document_ids = list(db.scalars(project_scope.item_ids(db, user, project_id, "document"))) or [-1]
+        series_ctx = series_context(db, user, project_id, question)
     if use_ai:
         from . import ai, assist
 
@@ -195,11 +288,15 @@ def ask(db: Session, user: User, settings: Settings, question: str, document_ids
             light = client
         extra = assist.translate_query(light, question)
         passages, _ = retrieve(db, user, settings, " ".join([question, *extra]), "hybrid", limit, document_ids)
-        passages = expand_tables(db, user, passages)
-        return _ask_ai(db, user, settings, question, passages, translations=extra)
+        passages = expand_rows(db, user, question, expand_tables(db, user, passages), document_ids)
+        return _ask_ai(db, user, settings, question, passages, translations=extra, series_ctx=series_ctx)
     passages, _ = retrieve(db, user, settings, question, "hybrid", limit, document_ids)
-    passages = expand_tables(db, user, passages)
+    passages = expand_rows(db, user, question, expand_tables(db, user, passages), document_ids)
     claims = [Claim(**c) for c in extract_claims(question, passages)]
+    if series_ctx:  # dati delle serie del progetto: valori calcolati da NEXUS, non frasi di un documento
+        claims = [c for c in claims if c.type != "missing"] + [
+            Claim(type="documented_fact", text=x["text"], support="strong", coverage=1.0, evidence=[], citations=[x["label"]],
+                  note="Valori della serie del progetto nella finestra della domanda.") for x in series_ctx] or claims
     return AskOut(
         question=question,
         mode="local_extractive",
@@ -211,7 +308,8 @@ def ask(db: Session, user: User, settings: Settings, question: str, document_ids
     )
 
 
-def _ask_ai(db: Session, user: User, settings: Settings, question: str, passages, translations: list[str] | None = None) -> AskOut:
+def _ask_ai(db: Session, user: User, settings: Settings, question: str, passages, translations: list[str] | None = None,
+            series_ctx: list[dict] | None = None) -> AskOut:
     from ..agents import guard, llm, prompts
     from ..core.errors import ValidationFailedError
     from ..research.safety import wrap_untrusted
@@ -224,22 +322,25 @@ def _ask_ai(db: Session, user: User, settings: Settings, question: str, passages
     if client is None:
         raise ValidationFailedError("Nessun provider AI configurato: usa la risposta locale o configura un provider in Sistema.")
     hit_list = hits(question, passages)
-    if not passages:
+    if not passages and not series_ctx:
         return AskOut(question=question, mode="ai_grounded", provider=client.provider, model=client.model, passages=[],
                       claims=[Claim(type="missing", text="Nessun passaggio dell'archivio risponde alla domanda.", support="none", evidence=[])],
                       disclaimer=AI_DISCLAIMER + " Il modello non è stato interrogato perché non c'erano evidenze.")
     ids = {f"E{i}": p for i, p in enumerate(passages, start=1)}
-    block = "\n".join(wrap_untrusted(k, f"{p.document_title}, {p.locator}", p.text) for k, p in ids.items())
+    sids = {f"S{i}": x for i, x in enumerate(series_ctx or [], start=1)}
+    block = "\n".join([wrap_untrusted(k, f"{p.document_title}, {p.locator}", p.text) for k, p in ids.items()]
+                      + [wrap_untrusted(k, x["label"], x["text"]) for k, x in sids.items()])
     try:
         res = client.complete(prompts.ROLES["synthesizer"], f"Domanda: {question}\n\nEvidenze:\n{block}")
         data = guard.parse_json(res.text)
     except (llm.ProviderError, guard.ParseError) as exc:
         raise ValidationFailedError(f"Risposta AI non disponibile: {exc}") from exc
-    claims, issues = guard.validate_claims(data.get("claims"), {k: {"text": p.text} for k, p in ids.items()})
+    claims, issues = guard.validate_claims(data.get("claims"), {**{k: {"text": p.text} for k, p in ids.items()},
+                                                                **{k: {"text": x["text"]} for k, x in sids.items()}})
     chunk_of = {k: p.chunk_id for k, p in ids.items()}
     for c in claims:
-        c["citations"] = [citation_of(ids[e]) for e in c["evidence"]]
-        c["evidence"] = [chunk_of[e] for e in c["evidence"]]
+        c["citations"] = list(dict.fromkeys(citation_of(ids[e]) if e in ids else sids[e]["label"] for e in c["evidence"]))
+        c["evidence"] = [chunk_of[e] for e in c["evidence"] if e in chunk_of]
     from . import activity
 
     activity.record(db, user=user, actor="ai", action="research.ask_ai", summary=f"Domanda all'archivio con {client.provider}: «{question[:80]}»")

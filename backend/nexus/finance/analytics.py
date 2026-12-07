@@ -93,6 +93,23 @@ def anomalies(s: pd.Series, z: float = 4.0, freq: str | None = None) -> list[dic
         diffs = raw
     if len(diffs) < 10:
         return []
+    if float((diffs == 0).mean()) > 0.5:
+        # Serie a gradini (tassi ufficiali, parità): quasi tutti i periodi sono fermi e la mediana delle variazioni è 0,
+        # così ogni ritocco di un punto sembrerebbe «anomalo». Si confrontano allora solo i cambiamenti tra loro:
+        # è anomalo un cambiamento molto più ampio degli altri cambiamenti della serie.
+        nz = diffs[diffs != 0]
+        if len(nz) < 5:
+            return []
+        mag = nz.abs()
+        med_m = mag.median()
+        dev_m = (mag - med_m).abs()
+        # Dispersione minima: metà del cambiamento tipico (un ritocco di 1,75 punti tra ritocchi di 1 punto non è anomalo).
+        scale_m = max(1.4826 * float(dev_m.median()), 0.5 * float(med_m))
+        if scale_m <= 1e-9:
+            return []
+        zs = (mag - med_m) / scale_m * np.sign(nz)
+        return [{"date": d.strftime("%Y-%m-%d"), "change": _f(raw[d]) if d in raw.index else _f(nz[d]), "z": _f(zs[d])}
+                for d in zs[zs.abs() > z].index]
     med = diffs.median()
     dev = (diffs - med).abs()
     scale = 1.4826 * dev.median()

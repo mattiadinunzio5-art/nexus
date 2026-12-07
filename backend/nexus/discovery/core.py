@@ -219,6 +219,16 @@ class Runner:
             ev_ids, se_ids = [e.id for e in events], [s.id for s in series]
         restricted = bool(ev_ids or se_ids or en_ids)
         period = query_period(q, [e.start_year for e in events if e.id in set(ev_ids)])
+        pid = (self.s.limits or {}).get("project_id")
+        if pid is not None:
+            # In un progetto vale il periodo del progetto (es. 1987–1996), allargato agli anni della domanda:
+            # una domanda sul «1992» non deve ridurre l'analisi al solo 1992.
+            from ..models import Project
+
+            pr = self.db.get(Project, pid)
+            if pr is not None and pr.period_start is not None and pr.period_end is not None:
+                lo, hi = pr.period_start, pr.period_end
+                period = [min(lo, period[0]), max(hi, period[1])] if period else [lo, hi]
         self.s.scope = {"terms": list(wset)[:40], "concepts": concepts, "event_ids": ev_ids, "series_ids": se_ids, "entity_ids": en_ids,
                         "restricted": restricted, **({"period": period} if period else {})}
         summary = (f"Ambito: {len(ev_ids)} eventi, {len(se_ids)} serie, {len(en_ids)} entità pertinenti." if restricted else

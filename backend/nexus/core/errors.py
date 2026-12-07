@@ -76,6 +76,10 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def _http(_: Request, exc: StarletteHTTPException):
         code = "not_found" if exc.status_code == 404 else f"http_{exc.status_code}"
+        allow = (exc.headers or {}).get("Allow") or (exc.headers or {}).get("allow")
+        if exc.status_code == 405 and allow:  # dire quale metodo usare, non solo «Method Not Allowed»
+            return JSONResponse(status_code=405, headers={"Allow": allow},
+                                content=_payload(code, f"Metodo non consentito su questo indirizzo: usa {allow}.", {"allow": allow}))
         return JSONResponse(status_code=exc.status_code, content=_payload(code, str(exc.detail)))
 
     @app.exception_handler(Exception)

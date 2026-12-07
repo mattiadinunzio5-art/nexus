@@ -297,7 +297,8 @@ export const api = {
     request<RetrievalResult>(`/research/search${qs({ q, mode, limit })}`),
   reviewSection: (reportId: number, sectionId: number) => request<SectionReview>(`/reports/${reportId}/sections/${sectionId}/review`, { method: 'POST' }),
   extractFromDocument: (id: number) => request<DocumentProposals>(`/documents/${id}/extract`, { method: 'POST' }),
-  ask: (question: string, document_ids?: number[], use_ai = false) => request<AskResult>('/research/ask', json('POST', { question, document_ids, use_ai })),
+  ask: (question: string, document_ids?: number[], use_ai = false, project_id?: number) =>
+    request<AskResult>('/research/ask', json('POST', { question, document_ids, use_ai, project_id })),
 
   // Fase 3
   events: (params: Record<string, string | number | undefined> = {}) => request<HistoricalEvent[]>(`/history/events${qs(params)}`),

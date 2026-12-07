@@ -91,7 +91,7 @@ def timeline(
             )
         )
 
-    indicators = _indicators_as_of(db, user, as_of_year, country) if as_of_year is not None else []
+    indicators = _indicators_as_of(db, user, as_of_year, country, project_id) if as_of_year is not None else []
     notes = []
     if windowed:
         notes.append(f"Archivio esteso (Biblioteca NEXUS): sono mostrati gli eventi dal {dates.fmt(from_year)}; usa «Dall'anno» per allargare.")
@@ -162,7 +162,7 @@ MAX_EVENTS = 400
 MAX_LIBRARY_INDICATORS = 12
 
 
-def _indicators_as_of(db: Session, user: User, year: int, country: str | None = None) -> list[TimelineIndicator]:
+def _indicators_as_of(db: Session, user: User, year: int, country: str | None = None, project_id: int | None = None) -> list[TimelineIndicator]:
     try:
         from ..models import Observation, Series
     except ImportError:  # Fase 4 non ancora installata
@@ -170,9 +170,15 @@ def _indicators_as_of(db: Session, user: User, year: int, country: str | None = 
     from ..core import library
 
     result = []
-    candidates = list(db.scalars(select(Series).where(Series.owner_id == user.id)))
+    if project_id is not None:
+        # Vista di un progetto: solo le serie collegate al progetto (anche della Biblioteca).
+        from . import project_scope
+
+        candidates = list(db.scalars(select(Series).where(project_scope.scope_filter(db, user, Series, "series", project_id))))
+    else:
+        candidates = list(db.scalars(select(Series).where(Series.owner_id == user.id)))
     lib = library.library_user_id(db)
-    if lib is not None and lib != user.id and country:
+    if lib is not None and lib != user.id and country and project_id is None:
         # Dalla Biblioteca solo le serie del paese filtrato, con un limite (sono migliaia).
         candidates += list(db.scalars(select(Series).where(Series.owner_id == lib, Series.country.ilike(f"%{country}%"))
                                       .order_by(Series.name).limit(MAX_LIBRARY_INDICATORS)))
@@ -186,11 +192,19 @@ def _indicators_as_of(db: Session, user: User, year: int, country: str | None = 
         if obs is not None:
             # Data in cui la fonte ha pubblicato questa versione: se è successiva all'anno scelto, il valore è una
             # ricostruzione a posteriori e all'epoca non era noto in questa forma.
-            published = _year(s.source_last_updated) or (s.retrieved_at.year if s.retrieved_at else None)
+            # Solo la data dichiarata dalla fonte: la data di scaricamento (o di caricamento di un file) non dice quando
+            # il dato è stato pubblicato, e farla passare per pubblicazione segnava come «2026» anche serie d'epoca.
+            published = _year(s.source_last_updated)
             retro = published is not None and published > year
             availability = "unknown" if published is None else ("retrospective" if retro else "available")
-            caveat = (f"Ricostruzione a posteriori: la fonte ha pubblicato questa serie nel {published}. All'epoca il dato non era disponibile in questa forma."
-                      if retro else "Valore della versione attuale della serie (possibili revisioni successive).")
+            if retro:
+                caveat = f"Ricostruzione a posteriori: la fonte ha pubblicato questa serie nel {published}. All'epoca il dato non era disponibile in questa forma."
+            elif published is None:
+                caveat = ("La fonte non indica quando ha pubblicato questa versione della serie"
+                          + (f" (scaricata o caricata nel {s.retrieved_at.year})" if s.retrieved_at else "")
+                          + ": non si può dire se il valore era noto all'epoca in questa forma.")
+            else:
+                caveat = "Valore della versione attuale della serie (possibili revisioni successive)."
             result.append(
                 TimelineIndicator(
                     series_id=s.id, name=s.name, unit=s.unit, source=s.source_label, last_date=obs.date, last_value=obs.value,

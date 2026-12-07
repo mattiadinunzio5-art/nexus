@@ -75,7 +75,8 @@ def _check(lim, n_paths: int, steps: int, years: float) -> None:
 
 def _compute_note(col, n_paths: int, steps: int) -> dict:
     return {"blocks": col.blocks, "computed_values": n_paths * steps, "stored_values": int(col.on_grid.size),
-            "note": f"Calcolo a {col.blocks} blocchi: in memoria solo {len(col.idx)} punti per traiettoria (griglia del grafico) invece di {steps + 1}."}
+            "note": (f"Calcolo a {col.blocks} blocchi: in memoria solo {len(col.idx)} punti per traiettoria (griglia del grafico) invece di {steps + 1}."
+                     if len(col.idx) < steps + 1 else f"Calcolo a {col.blocks} blocchi: tutti i {steps + 1} punti di ogni traiettoria sono conservati.")}
 
 
 def monte_carlo_gbm(s0: float, mu: float, sigma: float, years: float, steps_per_year: int, n_paths: int, seed: int,

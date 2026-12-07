@@ -139,8 +139,11 @@ def test_ai_run_is_guarded_and_traced(client, fake_ai):
     assert all(s["executor"] in ("ai", "local") for s in run["steps"])
     ai_steps = [s for s in run["steps"] if s["executor"] == "ai"]
     assert ai_steps and all(s["model"] == "fake-model-1" and s["input_tokens"] == 10 for s in ai_steps)
-    types = [c["type"] for c in run["result"]["claims"]]
-    assert types == ["documented_fact", "hypothesis"]
+    claims = run["result"]["claims"]
+    # prima l'analisi per tappe (una richiesta per documento), poi la lettura d'insieme della sintesi
+    assert [c["type"] for c in claims if not c.get("stage")] == ["documented_fact", "hypothesis"]
+    staged = [c for c in claims if c.get("stage")]
+    assert staged and claims[: len(staged)] == staged
     assert run["result"]["abstract"] == "Abstract di prova."
     assert len(run["result"]["proposed_relations"]) == 1
     # Ogni prompt include la politica sui dati non fidati e racchiude le evidenze.

@@ -84,6 +84,24 @@ IT_EN: dict[str, list[str]] = {
     "russia": ["russia"], "brasile": ["brazil"], "america": ["america"], "africa": ["africa"], "asia": ["asia"], "grecia": ["greece"],
     "inghilterra": ["england"], "olanda": ["netherlands"], "paesi bassi": ["netherlands"], "svizzera": ["switzerland"],
     "pil": ["gdp"], "bce": ["ecb"], "fmi": ["imf"], "onu": ["un", "united nations"], "ue": ["eu"], "usa": ["usa", "united states"],
+    "destinatari": ["beneficiaries", "recipients"], "beneficiari": ["beneficiaries"], "aiuti": ["aid", "assistance"],
+    "aiuto": ["aid", "assistance"], "svalutazione": ["devaluation"], "riallineamento": ["realignment"],
+    "condizioni": ["conditions", "obligations"], "obblighi": ["obligations", "undertakings"], "stanziamenti": ["appropriations", "allocations"],
+    "contributo": ["contribution", "grant"], "dotazione": ["endowment", "allocation", "appropriations"], "giovani": ["young people", "youth"],
+    "donne": ["women"], "migranti": ["migrants", "migrant workers"], "cambio": ["exchange rate"], "sospensione": ["suspension"],
+}
+
+# Termini collegati nella stessa lingua: una domanda sui «destinatari» deve trovare anche i passaggi che elencano
+# giovani, donne o lavoratori senza usare quella parola. Elenco esplicito e verificabile, usato solo per cercare.
+RELATED: dict[str, list[str]] = {
+    "destinatari": ["beneficiari", "giovani", "donne", "lavoratori", "persone", "categorie", "minorati", "migranti"],
+    "beneficiaries": ["recipients", "persons", "workers", "young", "women", "migrant"],
+    "aiuti": ["stanziamenti", "assegnazioni", "contributi", "milioni", "dollari"],
+    "aid": ["allotments", "appropriations", "grants", "loans", "million"],
+    "svalutazione": ["riallineamento", "parità", "cambio", "lire"], "devaluation": ["realignment", "parity", "sterling"],
+    "condizioni": ["obblighi", "impegni", "articolo", "stabilizzare", "conto"], "conditions": ["undertakes", "obligations", "article"],
+    "ammontare": ["totale", "importo", "milioni", "miliardi"], "amount": ["total", "million", "billion"],
+    "peso": ["stanziamenti", "milioni", "miliardi", "spesa", "dotazione"], "finanziario": ["stanziamenti", "milioni", "spesa", "ecu"],
 }
 
 # inglese → italiano, ricavato dal glossario.
@@ -209,4 +227,7 @@ def expand_terms(toks: list[str]) -> list[str]:
     extra = []
     for t in translations(" ".join(toks)):
         extra += terms(t)
+    for t in toks:
+        for r in RELATED.get(strip_accents(t.lower()), []):
+            extra += terms(r)
     return list(dict.fromkeys(toks + extra))
