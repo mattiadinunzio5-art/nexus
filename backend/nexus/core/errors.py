@@ -68,9 +68,11 @@ def register_exception_handlers(app: FastAPI) -> None:
         details = [
             {"loc": list(e.get("loc", [])), "msg": e.get("msg", "")} for e in exc.errors()
         ]
+        missing = [str(e["loc"][-1]) for e in exc.errors() if e.get("type") == "missing" and e.get("loc")]
+        msg = "Dati non validi." if not missing else f"Dati non validi: manca il campo {', '.join(f'«{m}»' for m in missing[:5])}."
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            content=_payload("validation_error", "Dati non validi.", details),
+            content=_payload("validation_error", msg, details),
         )
 
     @app.exception_handler(StarletteHTTPException)

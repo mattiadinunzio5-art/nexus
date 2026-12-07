@@ -27,13 +27,38 @@ async def upload(
     category: Annotated[Literal["source_material", "user_work", "dataset"], Form()] = "source_material",
     project_id: Annotated[int | None, Form()] = None,
     author: Annotated[str, Form(max_length=300)] = "",
+    create_source: Annotated[bool, Form()] = False,
+    source_url: Annotated[str, Form(max_length=1000)] = "",
 ):
     limit = settings.max_upload_mb * 1024 * 1024
     data = await file.read(limit + 1)
-    return svc.import_bytes(
+    doc = svc.import_bytes(
         db, user, settings, filename=file.filename or "documento", data=data, title=(title or "").strip() or None,
         category=category, project_id=project_id, author=author.strip(),
     )
+    if create_source and not doc.source_id:
+        # Scheda bibliografica creata e collegata insieme al caricamento (titolo, autore, anno dal titolo, URL), con la classe
+        # primaria/secondaria proposta da NEXUS: tutto modificabile nella Bibliografia.
+        from ...agents.workflow import _title_year
+        from ...api.schemas_research import SourceIn
+        from ...services import sources
+        from ...services.studio import classify_evidence
+
+        src = sources.create_source(db, user, SourceIn(title=doc.title[:500], authors=[author.strip()] if author.strip() else [],
+                                                        year=_title_year(doc.title), url=source_url.strip(),
+                                                        source_type="web" if source_url.strip() else "other"))
+        src.evidence_class = classify_evidence(src)
+        doc.source_id = src.id
+        if project_id:
+            from ...services import project_scope
+
+            try:
+                project_scope.add(db, user, project_id, "source", src.id)
+            except Exception:  # noqa: BLE001 - già collegata o progetto in sola lettura: la scheda resta comunque
+                db.rollback()
+        db.commit()
+        db.refresh(doc)
+    return doc
 
 
 @router.post("/gutenberg", response_model=DocumentOut, status_code=status.HTTP_201_CREATED,
@@ -102,7 +127,11 @@ def delete_document(document_id: int, db: DB, user: CurrentUser, settings: AppSe
 
 
 @router.post("/{document_id}/extract", summary="Proposte AI di eventi, entità e relazioni, ciascuna con il passaggio che la sostiene")
-def extract(document_id: int, db: DB, user: CurrentUser, settings: AppSettings) -> dict:
+def extract(document_id: int, db: DB, user: CurrentUser, settings: AppSettings, apply: bool = False) -> dict:
+    """Con ``apply=true`` le proposte controllate vengono anche aggiunte (eventi «da verificare»): niente click uno per uno."""
     from ...services import assist
 
-    return assist.extract_from_document(db, user, settings, document_id)
+    out = assist.extract_from_document(db, user, settings, document_id)
+    if apply:
+        out["applied"] = assist.apply_proposals(db, user, document_id, out)
+    return out

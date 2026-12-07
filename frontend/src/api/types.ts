@@ -876,6 +876,7 @@ export interface DocumentProposals {
   provider: string; model: string; document_id: number; note: string;
   events: (Anchored & { title: string; start_year: number; start_month?: number | null; start_day?: number | null; end_year: number | null; countries: string[]; description: string })[];
   entities: (Anchored & { name: string; entity_type: EntityType; existing_id?: number })[];
+  applied?: { added: { events: number; entities: number; relations: number }; skipped: string[] };
   relations: (Anchored & { source: string; target: string; relation_type: string; auto?: boolean })[];
 }
 

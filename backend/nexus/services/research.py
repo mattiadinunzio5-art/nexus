@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..api.schemas_research import AskOut, Claim, RetrievalHit, RetrievalOut
 from ..core.config import Settings
+from ..core.errors import ValidationFailedError
 from ..models import Document, DocumentChunk, Source, User
 from ..research import index
 from ..research.answer import Passage, citation_of, concept_hits, coverage, extract_claims, sentence_support, support_level
@@ -289,9 +290,19 @@ def ask(db: Session, user: User, settings: Settings, question: str, document_ids
         extra = assist.translate_query(light, question)
         passages, _ = retrieve(db, user, settings, " ".join([question, *extra]), "hybrid", limit, document_ids)
         passages = expand_rows(db, user, question, expand_tables(db, user, passages), document_ids)
-        return _ask_ai(db, user, settings, question, passages, translations=extra, series_ctx=series_ctx)
-    passages, _ = retrieve(db, user, settings, question, "hybrid", limit, document_ids)
-    passages = expand_rows(db, user, question, expand_tables(db, user, passages), document_ids)
+        try:
+            return _ask_ai(db, user, settings, question, passages, translations=extra, series_ctx=series_ctx)
+        except ValidationFailedError as exc:
+            if not str(exc).startswith("Risposta AI non disponibile"):
+                raise  # nessun provider configurato: va detto, non nascosto
+            # Servizio AI al limite o non raggiungibile: si risponde in modalità locale (frasi testuali e serie),
+            # dicendolo, invece di lasciare l'utente senza risposta.
+            fallback = str(exc)
+    else:
+        fallback = ""
+    if not use_ai or fallback:
+        passages, _ = retrieve(db, user, settings, question, "hybrid", limit, document_ids)
+        passages = expand_rows(db, user, question, expand_tables(db, user, passages), document_ids)
     claims = [Claim(**c) for c in extract_claims(question, passages)]
     if series_ctx:  # dati delle serie del progetto: valori calcolati da NEXUS, non frasi di un documento
         claims = [c for c in claims if c.type != "missing"] + [
@@ -305,6 +316,8 @@ def ask(db: Session, user: User, settings: Settings, question: str, document_ids
         passages=hits(question, passages),
         disclaimer=LOCAL_DISCLAIMER,
         answer_status=answer_status(claims),
+        issues=[f"Risposta AI non disponibile ora ({fallback[:200]}): risposta locale, senza AI. Riprova tra qualche minuto per la versione AI."]
+        if fallback else [],
     )
 
 

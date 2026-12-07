@@ -89,8 +89,11 @@ def printed_offset(pages: list[tuple[int, str]]) -> int:
     for i, txt in pages:
         lines = [ln.strip() for ln in (txt or "").splitlines() if ln.strip()]
         for ln in lines[:2] + lines[-2:]:
-            if re.fullmatch(r"[-–]?\s*\d{1,4}\s*[-–]?", ln):
-                n = int(re.sub(r"\D", "", ln))
+            m = (re.fullmatch(r"[-–—]?\s*(\d{1,4})\s*[-–—]?", ln) or re.fullmatch(r"(\d{1,4})\s{2,}\D.{0,80}", ln)
+                 or re.fullmatch(r".{0,80}\D\s{2,}(\d{1,4})", ln) or re.fullmatch(r"(\d{1,4})\s+[A-ZÀ-Ý][A-ZÀ-Ý '’.,-]{3,80}", ln)
+                 or re.fullmatch(r"[A-ZÀ-Ý][A-ZÀ-Ý '’.,-]{3,80}\s+(\d{1,4})", ln))
+            if m:
+                n = int(m.group(1))
                 if n != i:
                     diffs[n - i] += 1
                 break
@@ -228,7 +231,7 @@ def extract_text_file(data: bytes) -> Extracted:
     if not text:
         raise ExtractionError("Il file è vuoto.")
     # Testi normativi: una sezione per articolo, citabile come «art. N».
-    arts = list(re.finditer(r"(?im)^\s*(?:articolo|article|art\.)\s*(\d{1,3})(?:\s*(?:bis|ter))?\b.*$", text))
+    arts = list(re.finditer(r"(?m)^\s*(?:[Aa]rticolo|ARTICOLO|[Aa]rticle|ARTICLE|[Aa]rt\.)\s*(\d{1,3}|[IVXL]{1,7})(?:\s*(?:bis|ter))?\b.*$", text))
     if len(arts) >= 3:
         sections = []
         if text[: arts[0].start()].strip():

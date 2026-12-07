@@ -177,3 +177,52 @@ def test_editing_pages_keeps_verification(client):
     assert e["verification_status"] == "verified_user" and e["evidence_class"] == "primary"
     e = client.put(f"/api/sources/{s['id']}", json={"title": "Hansard 1985", "pages": "col. 12-14"}).json()
     assert e["verification_status"] == "unverified" and "title" in e["verification_note"]
+
+
+def test_upload_creates_source_and_apply_proposals(client):
+    from nexus.models import User
+    from nexus.services.assist import apply_proposals
+
+    pid = client.post("/api/projects", json={"title": "Marshall", "research_question": "?"}).json()["id"]
+    d = client.post("/api/documents", files={"file": ("a.txt", "Accordo di cooperazione economica tra Italia e Stati Uniti, firmato il 28 giugno 1948.".encode())},
+                    data={"title": "Accordo Italia-USA (1948)", "category": "source_material", "project_id": str(pid), "create_source": "true"}).json()
+    assert d["source_id"]
+    s = client.get(f"/api/sources/{d['source_id']}").json()
+    assert s["year"] == 1948 and s["evidence_class"] == "primary"
+    db = client.app.state.database.session_factory()
+    user = db.query(User).order_by(User.id).first()
+    out = {"events": [{"title": "Firma dell'Accordo di cooperazione Italia–USA", "start_year": 1948, "start_month": 6, "start_day": 28,
+                       "end_year": None, "countries": ["Italia"], "description": "", "quote": "firmato il 28 giugno 1948", "locator": "§ 1"}],
+           "entities": [{"name": "Stati Uniti", "entity_type": "state", "quote": "Stati Uniti", "locator": "§ 1"}],
+           "relations": [{"source": "Stati Uniti", "target": "Firma dell'Accordo di cooperazione Italia–USA", "relation_type": "involved_in",
+                          "quote": "Stati Uniti", "locator": "§ 1"}]}
+    r = apply_proposals(db, user, d["id"], out)
+    assert r["added"] == {"events": 1, "entities": 1, "relations": 1}, r
+    ev = client.get(f"/api/history/timeline?as_of_year=1948&project_id={pid}").json()["events"]
+    assert ev and ev[0]["date_label"] and ev[0]["sources"]
+    db.close()
+
+
+def test_figure_conflicts_and_same_fact():
+    from nexus.discovery.connections import _same_fact
+    from nexus.services.studio import figure_conflicts
+
+    assert figure_conflicts("Il piano valse oltre 12,7 miliardi di dollari; altrove poco più di 14 miliardi di dollari. All'Italia 1,2 miliardi di dollari.")
+    assert not figure_conflicts("Il piano valse 13 miliardi di dollari, di cui 1,2 miliardi di dollari all'Italia.")
+    a = N(start_year=1947, start_month=6, start_day=5, title="Discorso di Marshall a Harvard")
+    b = N(start_year=1947, start_month=6, start_day=5, title="Annuncio del Piano Marshall")
+    assert _same_fact(a, b) and not _same_fact(a, N(start_year=1947, start_month=7, start_day=12, title="Conferenza di Parigi"))
+
+
+def test_lab_saves_project_and_roman_articles_and_missing_field_message(client):
+    from nexus.research.extract import extract_text_file
+
+    pid = client.post("/api/projects", json={"title": "Lab", "research_question": "?"}).json()["id"]
+    r = client.post("/api/lab/simulations/inflation", json={"amount": 100, "nominal_rate": 0.02, "years": 5, "inflation_levels": [0.02, 0.05], "project_id": pid})
+    assert r.status_code in (200, 201), r.text
+    assert r.json()["project_id"] == pid
+    txt = "Preambolo dell'accordo.\n" + "".join(f"Article {n}\nTesto dell'articolo {n}.\n" for n in ("I", "II", "III", "IV"))
+    locs = [s.locator for s in extract_text_file(txt.encode()).sections]
+    assert "art. IV" in locs and "art. I" in locs
+    m = client.post("/api/projects", json={"name": "X"}).json()["error"]["message"]
+    assert "«title»" in m
