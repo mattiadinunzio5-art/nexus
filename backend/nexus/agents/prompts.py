@@ -55,7 +55,8 @@ la propria natura (primaria o secondaria): non è un dato da verificare.
 verdict: «supported» se tutto corrisponde; «partial» se una parte non corrisponde; «unsupported» se la fonte non la sostiene.
 In «reason» scrivi in breve cosa non corrisponde, citando la fonte. In «fixed_text» riscrivi la frase in italiano corretto
 (grammatica e concordanze) SENZA cambiarne il contenuto, le cifre o le date; lascia vuoto se è già corretta.
-Rispondi SOLO con JSON: {"checks": [{"n": 1, "verdict": "supported|partial|unsupported", "reason": "...", "fixed_text": "..."}]}""",
+In «start» ripeti le prime 6 parole dell'affermazione che stai giudicando (serve a non confondere le affermazioni).
+Rispondi SOLO con JSON: {"checks": [{"n": 1, "start": "...", "verdict": "supported|partial|unsupported", "reason": "...", "fixed_text": "..."}]}""",
     "synthesizer": BASE + """Ruolo: SYNTHESIZER. Confronta i risultati degli agenti e la controanalisi, e produci la sintesi finale.
 Mantieni i tipi delle affermazioni: non trasformare mai un'ipotesi o un'interpretazione in fatto documentato.
 Le affermazioni per tappa sono già nel rapporto: tu scrivi la LETTURA D'INSIEME (confronti tra tappe, tendenze, risposta

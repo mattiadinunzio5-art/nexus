@@ -264,6 +264,25 @@ def _same_month(a: str, b: str) -> bool:
     return a[-2:] == b[-2:] and (len(a) == 2 or len(b) == 2 or a[:4] == b[:4])
 
 
+def _match_check(batch: list[dict], chk: dict) -> dict | None:
+    """L'affermazione a cui si riferisce il giudizio: il numero «n» se l'inizio ripetuto («start») corrisponde,
+    altrimenti quella con più parole in comune con «start». Prima una nota finiva sull'affermazione sbagliata."""
+    start = set(terms(str(chk.get("start", ""))))
+    def overlap(c: dict) -> float:
+        head = set(terms(" ".join(c.get("text", "").split()[:10])))
+        return len(start & head) / len(start) if start else 0.0
+    try:
+        c = batch[int(chk.get("n")) - 1]
+    except (TypeError, ValueError, IndexError):
+        c = None
+    if not start:
+        return c
+    if c is not None and overlap(c) >= 0.5:
+        return c
+    best = max(batch, key=overlap, default=None)
+    return best if best is not None and overlap(best) >= 0.5 else None
+
+
 def _passage_has(evidence: list[dict], v: float, month: str) -> bool:
     """Un passaggio della ricerca riporta la stessa cifra per lo stesso mese (es. «8% a dicembre» in una relazione)."""
     for e in evidence:
@@ -380,6 +399,8 @@ def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = 
                     any(len(ct & f) >= max(2, int(len(ct) * 0.5 + 0.5)) for f in facts)
                     or (covered >= 0.7 and len(ct & union) >= 3)
                     or any(len(st) >= 2 and len(ct & st) >= max(2, len(st) - 1) for st in series)
+                    or (re.search(r"\b(?:dati|serie|valori|tass[oi]|cambi[o]?|quotazion)", text, re.I)
+                        and any(len(ct & {w for w in st if len(w) > 3}) >= 2 for st in series))
                     or (re.search(r"fonti? primari|documenti? ufficial|comunicat|verbali|relazion", text, re.I)
                         and any(len(ct & so) >= 2 for so in sources)))):
                 removed += 1
@@ -1038,10 +1059,9 @@ class Runner:
                 continue
             n_bad = 0
             for chk in data.get("checks") or []:
-                try:
-                    c = batch[int(chk.get("n")) - 1]
-                except (TypeError, ValueError, IndexError):
-                    continue
+                c = _match_check(batch, chk)
+                if c is None:
+                    continue  # il giudizio non si riesce ad attribuire con sicurezza: meglio non applicarlo
                 fixed = str(chk.get("fixed_text") or "").strip()
                 if fixed and sorted(re.findall(r"\d+", fixed)) == sorted(re.findall(r"\d+", c["text"])) and 0.6 <= len(fixed) / max(1, len(c["text"])) <= 1.5:
                     c["text"] = fixed
