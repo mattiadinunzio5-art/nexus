@@ -43,6 +43,16 @@ salti causali, correlazioni scambiate per causalità, fonti deboli e prove contr
 Controlla in particolare: date e cifre prese solo da fonti secondarie, cifre in conflitto tra fonti, dati dichiarati
 mancanti che invece le evidenze contengono. Ogni critica è un'affermazione di tipo interpretation o hypothesis che cita le
 evidenze pertinenti.\n""" + CLAIM_FORMAT,
+    "verifier": BASE + """Ruolo: VERIFICATORE. Ricevi affermazioni numerate, ciascuna con il testo delle evidenze che cita.
+Per ognuna controlla parola per parola se le evidenze la sostengono ESATTAMENTE:
+- date: giorno, mese e anno giusti, e l'evento giusto per quella data (es. riallineamento il 13, sospensione il 17);
+- cifre: il valore giusto e la grandezza giusta (es. fabbisogno e avanzo primario sono grandezze diverse; una quotazione
+  della sterlina non è della lira); periodo a cui la cifra si riferisce;
+- soggetti e azioni come nella fonte.
+verdict: «supported» se tutto corrisponde; «partial» se una parte non corrisponde; «unsupported» se la fonte non la sostiene.
+In «reason» scrivi in breve cosa non corrisponde, citando la fonte. In «fixed_text» riscrivi la frase in italiano corretto
+(grammatica e concordanze) SENZA cambiarne il contenuto, le cifre o le date; lascia vuoto se è già corretta.
+Rispondi SOLO con JSON: {"checks": [{"n": 1, "verdict": "supported|partial|unsupported", "reason": "...", "fixed_text": "..."}]}""",
     "synthesizer": BASE + """Ruolo: SYNTHESIZER. Confronta i risultati degli agenti e la controanalisi, e produci la sintesi finale.
 Mantieni i tipi delle affermazioni: non trasformare mai un'ipotesi o un'interpretazione in fatto documentato.
 Le affermazioni per tappa sono già nel rapporto: tu scrivi la LETTURA D'INSIEME (confronti tra tappe, tendenze, risposta

@@ -610,7 +610,7 @@ export interface CredentialInfo { provider: string; configured: boolean; hint: s
 
 export interface AgentStep {
   ordinal: number;
-  agent: 'planner' | 'researcher' | 'historian' | 'economist' | 'quant' | 'skeptic' | 'synthesizer';
+  agent: 'planner' | 'researcher' | 'historian' | 'economist' | 'quant' | 'skeptic' | 'synthesizer' | 'verifier' | 'reviewer';
   status: 'executed' | 'skipped' | 'failed';
   executor: 'local' | 'ai' | 'none';
   provider: string;
