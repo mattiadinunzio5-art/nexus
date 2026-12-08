@@ -9,7 +9,9 @@ router = APIRouter(tags=["system"])
 
 
 @router.get("/health", response_model=HealthOut, summary="Verifica che il backend risponda")
-def health() -> HealthOut:
+async def health() -> HealthOut:
+    # Asincrona: risponde dal ciclo di eventi senza passare per i thread, occupati dalla War Room. Render riavvia il
+    # server se questa risposta supera 5 secondi.
     return HealthOut(status="ok", version=__version__)
 
 

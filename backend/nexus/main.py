@@ -50,6 +50,11 @@ def security_headers(request: Request) -> dict[str, str]:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    import sys
+
+    # Cambio di thread più frequente (2 ms invece di 5): mentre la War Room calcola, le richieste (e il controllo di
+    # salute di Render) ottengono il processore più spesso.
+    sys.setswitchinterval(0.002)
     configure_logging(settings.log_level)
 
     @asynccontextmanager
