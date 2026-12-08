@@ -473,3 +473,14 @@ def test_verifier_flags_unsupported_and_fixes_italian_keeping_figures():
     ser = [{"id": "E2", "kind": "series", "text": "x", "stats": {"window": {"values": [["1991-01-01", 760.0], ["1994-12-01", 1039.1]]}}}]
     c = [{"type": "documented_fact", "text": "Da gennaio 1991 a 1039,1 lire a dicembre 1994.", "evidence": ["E2"]}]
     assert check_figures(c, ser) == 0
+
+
+def test_dates_are_not_figures_and_any_passage_can_confirm_a_value():
+    from nexus.agents.workflow import check_figures
+
+    ev = [{"id": "E1", "kind": "passage", "text": "Regolamento del 24 giugno 1988."},
+          {"id": "E2", "kind": "series", "text": "x", "stats": {"window": {"values": [["1993-10-01", 8.0], ["1993-12-01", 8.5]]}}},
+          {"id": "E3", "kind": "passage", "text": "A dicembre 1993 il tasso di sconto era all'8 per cento."}]
+    c = [{"type": "documented_fact", "text": "Il regolamento è del 24 giugno 1988.", "evidence": ["E1"]},
+         {"type": "documented_fact", "text": "Il tasso era all'8 a dicembre 1993.", "evidence": ["E2"]}]
+    assert check_figures(c, ev) == 0

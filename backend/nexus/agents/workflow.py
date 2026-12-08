@@ -185,12 +185,17 @@ def _num(tok: str) -> float | None:
     return parse_number(re.sub(r"\s", "", tok))
 
 
+_DAY_BEFORE_MONTH = re.compile(r"\s*(?:°|º)?\s*(?:gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic|jan|may|jun|jul|aug|sep|oct|dec)", re.I)
+
+
 def _figures(text: str) -> list[tuple[float, int]]:
     out = []
     for m in _FIG.finditer(text or ""):
         v = _num(m.group(1))
         if v is None or (1600 <= v <= 2100 and v == int(v) and "," not in m.group(1)):
             continue  # gli anni non sono cifre da controllare
+        if v == int(v) and 1 <= v <= 31 and _DAY_BEFORE_MONTH.match(text, m.end()):
+            continue  # «24 giugno 1988»: il giorno di una data, non una cifra
         out.append((v, m.start()))
     return out
 
@@ -223,6 +228,19 @@ def _month_near(text: str, pos: int, span: int = 45) -> str | None:
 
 def _same_month(a: str, b: str) -> bool:
     return a[-2:] == b[-2:] and (len(a) == 2 or len(b) == 2 or a[:4] == b[:4])
+
+
+def _passage_has(evidence: list[dict], v: float, month: str) -> bool:
+    """Un passaggio della ricerca riporta la stessa cifra per lo stesso mese (es. «8% a dicembre» in una relazione)."""
+    for e in evidence:
+        if e.get("kind") != "passage":
+            continue
+        for w, pos in _figures(e.get("text", "")):
+            if abs(w - v) <= max(abs(v) * 0.001, 0.0001):
+                em = _month_near(e["text"], pos, 80)
+                if em and _same_month(month, em):
+                    return True
+    return False
 
 
 def _claim_months(text: str) -> set[str]:
@@ -269,7 +287,7 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                             found = True
                         elif any(abs(y - v) <= max(abs(y) * 0.006, 0.051) for y in by_month.values()):
                             d_ok = next(d for d, y in by_month.items() if abs(y - v) <= max(abs(y) * 0.006, 0.051))
-                            if d_ok in months_in_claim or d_ok[-2:] in months_in_claim:
+                            if d_ok in months_in_claim or d_ok[-2:] in months_in_claim or _passage_has(evidence, v, month):
                                 found = True  # la frase nomina anche il mese giusto (es. «a dicembre 1994»)
                                 continue
                             problems.append(f"{fmt_num(v)} è il valore di {d_ok}, non di {month} (in {month}: {fmt_num(x)})")
@@ -293,7 +311,7 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                     if month and em and not _same_month(month, em):
                         problems.append(f"{fmt_num(v)}: nella fonte il valore è riferito a {em}, non a {month}")
                     break
-            if not found and month and len(month) == 7 and not _APPROX.search(text[:pos]):
+            if not found and month and len(month) == 7 and not _APPROX.search(text[:pos]) and not _passage_has(evidence, v, month):
                 problems.append(f"{fmt_num(v)} ({month}) non si trova nelle evidenze citate")
         if problems:
             c["type"] = "to_verify"
@@ -921,11 +939,11 @@ class Runner:
         try:
             restored = self._restore_uncovered(claims, evidence, analyses or {})
             linked = link_article_sources(claims, evidence)
+            contradicted = drop_contradicted_missing(claims, evidence)  # prima: un dato già nel rapporto non è «da verificare»
             recheck = self._recheck_missing(claims, evidence)
             twins = dedupe_claims(claims)
             secondary = prefer_primary(claims, evidence)
             wrong_figs = check_figures(claims, evidence)
-            contradicted = drop_contradicted_missing(claims, evidence)
             fix_italian(claims)
         except Exception as exc:  # noqa: BLE001 - i controlli finali non devono far fallire la ricerca
             self.step("reviewer", status="failed", executor="local", summary="Controlli finali non riusciti.", error=str(exc))
@@ -1042,10 +1060,13 @@ class Runner:
                 passages, _ = research.retrieve(self.db, self.user, self.settings, c["text"][:300], "hybrid", 3, doc_ids)
                 rows = research.expand_rows(self.db, self.user, c["text"][:300], [], doc_ids, 2)
                 for p in rows:  # una riga di tabella con i termini del «dato mancante» (es. l'importo per un paese)
-                    hit = (p.document_id, p.document_title, p.locator)
-                    break
+                    if len(ct & set(terms(p.text))) >= 3:
+                        hit = (p.document_id, p.document_title, p.locator)
+                        break
+                # Un passaggio con quasi tutti i termini (almeno 3): con 2 parole («lira», «uscita») rimandava al frontespizio.
                 for p in ([] if hit else passages):
-                    if len(ct & set(terms(p.text))) / len(ct) >= 0.6:
+                    shared = len(ct & set(terms(p.text)))
+                    if shared >= 3 and shared / len(ct) >= 0.7:
                         hit = (p.document_id, p.document_title, p.locator)
                         break
             if hit:
