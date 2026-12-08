@@ -65,6 +65,27 @@ def _fail(db: Session, run: ResearchRun, message: str) -> None:
 
 def process(database: Database, settings: Settings, run_id: int | None = None) -> bool:
     """Esegue una ricerca presa dalla coda. Vero se ne ha trovata una."""
+    try:
+        return _process(database, settings, run_id)
+    finally:
+        release_memory()
+
+
+def release_memory() -> None:
+    """Dopo ogni ricerca: libera gli oggetti e restituisce al sistema la memoria libera (glibc la tratterrebbe).
+
+    Sul piano gratuito (512 MB) la memoria trattenuta da una ricerca si somma a quella della successiva fino al riavvio."""
+    import ctypes
+    import gc
+
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):  # non Linux/glibc: basta gc
+        pass
+
+
+def _process(database: Database, settings: Settings, run_id: int | None = None) -> bool:
     from ..agents import llm, workflow
     from ..models import User
     from . import activity, ai, notifications

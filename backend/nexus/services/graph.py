@@ -236,9 +236,11 @@ def explore(
         # Solo le entità del progetto (e quelle degli eventi collegati), con le relazioni tra loro.
         from . import project_scope
 
+        # Anche le entità estratte dai documenti del progetto (prima restavano fuori e il grafo non aveva archi).
         keep = set(db.scalars(select(Entity.id).where(Entity.owner_id.in_(owners), or_(
             Entity.id.in_(project_scope.item_ids(db, user, project_id, "entity")),
-            Entity.event_id.in_(project_scope.item_ids(db, user, project_id, "event")))).limit(max_nodes)))
+            Entity.event_id.in_(project_scope.item_ids(db, user, project_id, "event")),
+            Entity.document_id.in_(project_scope.item_ids(db, user, project_id, "document")))).limit(max_nodes)))
     elif focus is not None:
         get_entity(db, user, focus)
         keep = _neighbourhood(db, user, focus, depth, conds, max_nodes)

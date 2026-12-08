@@ -98,6 +98,24 @@ def window_sample(vals: list, window: tuple[int, int]) -> list:
     return [v for v in vals if v in core or tuple(v) in keep]
 
 
+def largest_move(vals: list) -> str:
+    """Il movimento più ampio (salita o discesa) negli anni della domanda: è di solito l'episodio chiesto (es. la
+    svalutazione di settembre–dicembre 1992), che la variazione sull'intera finestra diluisce."""
+    best = None
+    for i in range(len(vals)):
+        for j in range(i + 1, len(vals)):
+            a, b = vals[i][1], vals[j][1]
+            if a:
+                ch = (b - a) / abs(a)
+                if best is None or abs(ch) > abs(best[0]):
+                    best = (ch, i, j)
+    if best is None or abs(best[0]) < 0.02:
+        return ""
+    ch, i, j = best
+    return (f"MOVIMENTO PIÙ AMPIO negli anni della domanda (calcoli di NEXUS): da {fmt_num(vals[i][1])} ({vals[i][0]}) "
+            f"a {fmt_num(vals[j][1])} ({vals[j][0]}), {ch * 100:+.1f}%")
+
+
 def fmt_num(x) -> str:
     """Cifre ragionevoli: 4 cifre significative, senza zeri inutili (niente «5,1833%»)."""
     try:
@@ -147,6 +165,122 @@ def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
                          "prima di presentarlo come fatto. " + str(c.get("note", ""))).strip()
             flagged += 1
     return flagged
+
+
+_MONTH_IT = {"gen": 1, "feb": 2, "mar": 3, "apr": 4, "mag": 5, "giu": 6, "lug": 7, "ago": 8, "set": 9, "ott": 10, "nov": 11, "dic": 12,
+             "jan": 1, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "dec": 12}
+_CURR = {"dollar": "dollaro", "marc": "marco", "mark": "marco", "dm": "marco", "sterlin": "sterlina", "pound": "sterlina",
+         "franc": "franco", "ecu": "ecu", "yen": "yen", "peset": "peseta", "fiorin": "fiorino", "guilder": "fiorino"}
+_FIG = re.compile(r"(?<![\w.,/-])(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?![\w/-])")  # niente pezzi di date
+_MON = re.compile(r"\b(gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic|jan|may|jun|jul|aug|sep|oct|dec)[a-z]*\.?[\s-]*(1[6-9]\d\d|20\d\d)\b"
+                  r"|\b(1[6-9]\d\d|20\d\d)-(0[1-9]|1[0-2])\b", re.I)
+
+
+def _num(tok: str) -> float | None:
+    from ..services.doc_tables import parse_number
+
+    return parse_number(tok)
+
+
+def _figures(text: str) -> list[tuple[float, int]]:
+    out = []
+    for m in _FIG.finditer(text or ""):
+        v = _num(m.group(1))
+        if v is None or (1600 <= v <= 2100 and v == int(v) and "," not in m.group(1)):
+            continue  # gli anni non sono cifre da controllare
+        out.append((v, m.start()))
+    return out
+
+
+def _currencies(text: str) -> set[str]:
+    low = (text or "").lower()
+    return {name for k, name in _CURR.items() if re.search(rf"\b{k}", low)}
+
+
+def _month_near(text: str, pos: int, span: int = 45) -> str | None:
+    for m in _MON.finditer(text or ""):
+        if abs(m.start() - pos) <= span or abs(m.end() - pos) <= span:
+            if m.group(1):
+                return f"{m.group(2)}-{_MONTH_IT[m.group(1)[:3].lower()]:02d}"
+            return f"{m.group(3)}-{m.group(4)}"
+    return None
+
+
+def check_figures(claims: list[dict], evidence: list[dict]) -> int:
+    """Confronta le cifre di ogni affermazione con le evidenze citate: valuta sbagliata («per dollaro» dove la fonte dice
+    «per marco»), mese sbagliato (il valore della serie in quel mese è diverso) o cifra assente. Le affermazioni
+    discordanti diventano «da verificare» con il motivo: l'AI può confondere colonne vicine di una tabella."""
+    ev = {e["id"]: e for e in evidence}
+    flagged = 0
+    for c in claims:
+        if c.get("type") not in ("documented_fact", "estimate", "interpretation"):
+            continue
+        cited = [ev[i] for i in c.get("evidence", []) if i in ev]
+        if not cited:
+            continue
+        text = c.get("text", "")
+        problems = []
+        for v, pos in _figures(text)[:6]:
+            near_c = text[max(0, pos - 50):pos + 50]
+            month = _month_near(text, pos)
+            found = False
+            for e in cited:
+                if e["kind"] == "series":
+                    vals = ((e.get("stats") or {}).get("window") or {}).get("values") or []
+                    by_month = {d[:7]: x for d, x in vals if x is not None}
+                    if month and month in by_month:
+                        x = by_month[month]
+                        if abs(x - v) <= max(abs(x) * 0.006, 0.051):
+                            found = True
+                        elif any(abs(y - v) <= max(abs(y) * 0.006, 0.051) for y in by_month.values()):
+                            d_ok = next(d for d, y in by_month.items() if abs(y - v) <= max(abs(y) * 0.006, 0.051))
+                            problems.append(f"{fmt_num(v)} è il valore di {d_ok}, non di {month} (in {month}: {fmt_num(x)})")
+                            found = True
+                    if any(abs(x - v) <= max(abs(x) * 0.006, 0.051) for _, x in vals if x is not None):
+                        found = True
+                    for f in re.findall(r"-?\d+(?:\.\d+)?", e.get("text", "")):
+                        if abs(float(f) - v) <= max(abs(v) * 0.006, 0.051):
+                            found = True
+                    continue
+                et = e.get("text", "")
+                for w, epos in _figures(et):
+                    if abs(w - v) > max(abs(v) * 0.001, 0.0001):
+                        continue
+                    found = True
+                    near_e = et[max(0, epos - 80):epos + 80]
+                    cc, ce = _currencies(near_c), _currencies(near_e)
+                    if cc and ce and not cc & ce:
+                        problems.append(f"{fmt_num(v)}: la fonte parla di {', '.join(sorted(ce))}, non di {', '.join(sorted(cc))}")
+                    em = _month_near(et, epos, 80)
+                    if month and em and em != month and em[:4] == month[:4]:
+                        problems.append(f"{fmt_num(v)}: nella fonte il valore è riferito a {em}, non a {month}")
+                    break
+            if not found and month:
+                problems.append(f"{fmt_num(v)} ({month}) non si trova nelle evidenze citate")
+        if problems:
+            c["type"] = "to_verify"
+            c["note"] = ("Cifre da controllare: " + "; ".join(dict.fromkeys(problems)) + ". " + str(c.get("note", ""))).strip()
+            flagged += 1
+    return flagged
+
+
+_NEG = {"non", "nessun", "nessuna", "manca", "mancano", "mancante", "mancanti", "assente", "assenti", "compaiono", "compare",
+        "disponibile", "disponibili", "documenti", "evidenze", "dati", "dato", "fonti", "risulta", "risultano", "indicato", "indicati"}
+
+
+def drop_contradicted_missing(claims: list[dict]) -> int:
+    """Un «dato mancante» che un'altra affermazione documenta (stessi termini) contraddice il rapporto: va tolto."""
+    facts = [set(terms(c.get("text", ""))) for c in claims if c.get("type") in ("documented_fact", "estimate", "to_verify")]
+    out, removed = [], 0
+    for c in claims:
+        if c.get("type") == "missing":
+            ct = set(terms(c.get("text", ""))) - _NEG
+            if len(ct) >= 2 and any(len(ct & f) >= max(2, int(len(ct) * 0.6 + 0.5)) for f in facts):
+                removed += 1
+                continue
+        out.append(c)
+    claims[:] = out
+    return removed
 
 
 def evidence_kind(evidence: list[dict], eid: str) -> str:
@@ -435,6 +569,9 @@ class Runner:
                     pct = f" ({(v1 - v0) / abs(v0) * 100:+.1f}%)" if v0 else ""
                     parts.insert(1, f"NELLA FINESTRA {window[0]}–{window[1]} (calcoli di NEXUS): da {fmt_num(v0)} ({d0}) a {fmt_num(v1)} ({d1}){pct}; "
                                     f"minimo {fmt_num(lo[1])} ({lo[0]}), massimo {fmt_num(hi[1])} ({hi[0]})")
+                    move = largest_move([v for v in vals if window[0] < int(v[0][:4]) < window[1]] or vals)
+                    if move:
+                        parts.insert(2, move)
                     cut = 7 if s.frequency in ("M", "W", "D", "Q") else 4
                     parts.insert(1, f"VALORI {window[0]}–{window[1]} (finestra della domanda): "
                                     + ", ".join(f"{d[:cut]}: {fmt_num(v)}" for d, v in shown))
@@ -688,6 +825,8 @@ class Runner:
             recheck = self._recheck_missing(claims, evidence)
             twins = dedupe_claims(claims)
             secondary = prefer_primary(claims, evidence)
+            wrong_figs = check_figures(claims, evidence)
+            contradicted = drop_contradicted_missing(claims)
         except Exception as exc:  # noqa: BLE001 - i controlli finali non devono far fallire la ricerca
             self.step("reviewer", status="failed", executor="local", summary="Controlli finali non riusciti.", error=str(exc))
             return
@@ -702,6 +841,11 @@ class Runner:
             notes.append(f"{linked} citazioni di articoli collegate al testo che li contiene.")
         if recheck:
             notes.append(f"{recheck} «dati mancanti» riclassificati: i documenti del progetto sembrano contenerli (da verificare).")
+        if wrong_figs:
+            notes.append(f"{wrong_figs} affermazioni con cifre che non corrispondono alle evidenze citate (valuta, mese o valore) "
+                         "spostate tra quelle da verificare.")
+        if contradicted:
+            notes.append(f"{contradicted} «dati mancanti» tolti perché altre affermazioni del rapporto li documentano.")
         if notes:
             result["review"] = notes
             self.step("reviewer", status="executed", executor="local", summary=" ".join(notes), output={"notes": notes})
@@ -817,6 +961,9 @@ def execute(db: Session, run: ResearchRun, user: User, settings: Settings, clien
             evidence, _ = r.research(plan)
             run.evidence = evidence
             save("research")
+            from ..services.jobs import release_memory
+
+            release_memory()  # indici e testi letti per la ricerca non servono più: memoria al sistema prima dell'AI
         if "analysis" in cp:
             analyses = cp["analysis"]
         else:

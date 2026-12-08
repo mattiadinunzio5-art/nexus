@@ -481,6 +481,8 @@ def apply_proposals(db: Session, user: User, document_id: int, out: dict) -> dic
             x = graph.create_entity(db, user, EntityIn(name=en["name"], entity_type=en["entity_type"], document_id=doc.id,
                                                        description=f"Dal documento «{doc.title}»: «{en['quote']}»"[:10000]))
             ids[_norm(en["name"])] = x.id
+            if doc.project_id:
+                project_scope.add(db, user, doc.project_id, "entity", x.id)
             added["entities"] += 1
         except Exception as exc:  # noqa: BLE001
             db.rollback()
@@ -496,10 +498,12 @@ def apply_proposals(db: Session, user: User, document_id: int, out: dict) -> dic
             errors.append(f"relazione «{r['source']} → {r['target']}»: entità non trovate")
             continue
         try:
-            graph.create_relation(db, user, RelationIn(
+            rel = graph.create_relation(db, user, RelationIn(
                 source_entity_id=a, target_entity_id=b, relation_type=r["relation_type"],
                 provenance="sourced" if doc.source_id else "ai_hypothesis", source_id=doc.source_id, chunk_id=r.get("chunk_id"),
                 evidence_note=f"«{r['quote']}»{' — ' + r['locator'] if r.get('locator') else ''}"[:2000]))
+            if doc.project_id:
+                project_scope.add(db, user, doc.project_id, "relation", rel.id)
             added["relations"] += 1
         except Exception as exc:  # noqa: BLE001
             db.rollback()
