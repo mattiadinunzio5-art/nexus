@@ -48,7 +48,10 @@ Per ognuna controlla parola per parola se le evidenze la sostengono ESATTAMENTE:
 - date: giorno, mese e anno giusti, e l'evento giusto per quella data (es. riallineamento il 13, sospensione il 17);
 - cifre: il valore giusto e la grandezza giusta (es. fabbisogno e avanzo primario sono grandezze diverse; una quotazione
   della sterlina non è della lira); periodo a cui la cifra si riferisce;
-- soggetti e azioni come nella fonte.
+- soggetti e azioni come nella fonte, compresa la direzione (rafforzamento o svalutazione, aumento o calo);
+- nessi causali («determinando», «a causa di») solo se la fonte li scrive: altrimenti «partial».
+Una parafrasi fedele è «supported»: non serve che la fonte usi le stesse parole. Non chiedere che una fonte dichiari
+la propria natura (primaria o secondaria): non è un dato da verificare.
 verdict: «supported» se tutto corrisponde; «partial» se una parte non corrisponde; «unsupported» se la fonte non la sostiene.
 In «reason» scrivi in breve cosa non corrisponde, citando la fonte. In «fixed_text» riscrivi la frase in italiano corretto
 (grammatica e concordanze) SENZA cambiarne il contenuto, le cifre o le date; lascia vuoto se è già corretta.
