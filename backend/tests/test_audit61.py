@@ -427,3 +427,20 @@ def test_failed_steps_do_not_consume_step_limit_and_413_reduces_tokens():
         r.step("synthesizer", status="failed", executor="ai", summary="413")
     r.step("planner", status="executed", executor="ai", summary="ok")
     r.step("skeptic", status="executed", executor="ai", summary="ok")
+
+
+def test_pound_value_attributed_to_lira_is_flagged_and_italian_fixes():
+    from nexus.agents.workflow import check_figures, drop_contradicted_missing, fix_italian
+
+    ev = [{"id": "E1", "kind": "passage", "label": "Hansard", "source": "UK Parliament",
+           "text": "The pound was held at DM 2,95 within the ERM before sterling left."},
+          {"id": "E2", "kind": "passage", "label": "Considerazioni finali", "source": "Banca d'Italia", "text": "Ciampi."},
+          {"id": "E3", "kind": "passage", "label": "Tavola", "source": "Banca d'Italia", "text": "Marco 752"}]
+    cl = [{"type": "documented_fact", "text": "Il cambio della lira nello SME era intorno a DM 2,95 per lira.", "evidence": ["E1"]},
+          {"type": "documented_fact", "text": "La lira era a 752 lire per marco.", "evidence": ["E3"]},
+          {"type": "documented_fact", "text": "I specifici impegni e la devalorizzazione.", "evidence": []},
+          {"type": "missing", "text": "Mancano fonti primarie italiane (comunicati della Banca d'Italia).", "evidence": []}]
+    assert check_figures(cl, ev) == 1 and cl[0]["type"] == "to_verify" and cl[1]["type"] == "documented_fact"
+    fix_italian(cl)
+    assert cl[2]["text"] == "Gli specifici impegni e la svalutazione."
+    assert drop_contradicted_missing(cl, ev) == 1
