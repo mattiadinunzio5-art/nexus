@@ -206,3 +206,80 @@ class Worker:
         with self.database.session_factory() as db:
             if filesafety.due(db, self.settings):
                 filesafety.run_check(db, self.settings, "scheduled")
+
+
+# --- Worker in un processo separato ---------------------------------------------------------------------------------
+
+
+def _lower_priority() -> None:
+    """Il figlio cede la CPU all'API (nice) e, se la memoria finisce, è lui il primo a essere fermato dal sistema
+    (oom_score_adj): l'API resta su e il supervisore lo riavvia."""
+    import os
+
+    try:
+        os.nice(10)
+    except (OSError, AttributeError):
+        pass
+    try:
+        with open("/proc/self/oom_score_adj", "w") as f:
+            f.write("800")
+    except OSError:
+        pass
+
+
+def worker_main() -> None:
+    """Punto d'ingresso del processo della coda: legge le impostazioni dall'ambiente e svuota la coda per sempre."""
+    from ..core.config import get_settings
+    from ..core.logging import configure_logging
+
+    _lower_priority()
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    database = Database(settings.database_url)
+    logger.info("Processo della coda delle ricerche avviato (pid %s)", __import__("os").getpid())
+    Worker(database, settings)._loop()
+
+
+class ProcessWorker:
+    """Supervisore nel processo dell'API: avvia il processo della coda e lo riavvia se si ferma (es. memoria esaurita)."""
+
+    def __init__(self, check_every: float = 10.0):
+        self.check_every = check_every
+        self._proc = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.restarts = 0
+
+    def _spawn(self) -> None:
+        import gc
+        import multiprocessing as mp
+
+        # «fork»: il figlio condivide con l'API le librerie già caricate (circa 230 MB), invece di ricaricarle: sul piano
+        # da 512 MB due copie non ci starebbero. gc.freeze evita che il garbage collector tocchi (e quindi copi) le
+        # pagine condivise. Il figlio apre la sua connessione al database (worker_main), senza usare quelle dell'API.
+        gc.collect()
+        gc.freeze()
+        self._proc = mp.get_context("fork").Process(target=worker_main, name="nexus-research-worker", daemon=True)
+        self._proc.start()
+        gc.unfreeze()
+
+    def start(self) -> None:
+        self._spawn()
+        self._thread = threading.Thread(target=self._watch, name="nexus-worker-supervisor", daemon=True)
+        self._thread.start()
+
+    def _watch(self) -> None:
+        while not self._stop.wait(self.check_every):
+            if self._proc is not None and not self._proc.is_alive():
+                self.restarts += 1
+                logger.warning("Processo della coda fermo (codice %s): lo riavvio (%s)", self._proc.exitcode, self.restarts)
+                self._spawn()
+
+    def alive(self) -> bool:
+        return bool(self._proc and self._proc.is_alive())
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self._stop.set()
+        if self._proc is not None and self._proc.is_alive():
+            self._proc.terminate()
+            self._proc.join(timeout)

@@ -48,7 +48,10 @@ def put_platform(data: PlatformAIIn, db: DB, admin: AdminUser, settings: AppSett
              summary="Avvia una ricerca multi-agente (eseguita in background, poi in attesa di approvazione)")
 def create_run(data: RunCreate, request: Request, background: BackgroundTasks, db: DB, user: CurrentUser, settings: AppSettings):
     run = warroom.create_run(db, user, settings, data)
-    background.add_task(warroom.execute_in_background, request.app.state.database, settings, run.id)
+    if settings.job_worker_mode != "process" or getattr(request.app.state, "worker", None) is None:
+        # Con il processo della coda attivo la ricerca la prende lui (entro pochi secondi): eseguirla qui terrebbe
+        # occupato il processo dell'API, che deve restare libero di rispondere.
+        background.add_task(warroom.execute_in_background, request.app.state.database, settings, run.id)
     return run
 
 

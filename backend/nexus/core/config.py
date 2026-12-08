@@ -63,6 +63,9 @@ class Settings(BaseSettings):
     semantic_memory_limit_mb: int = 0  # 0 = nessun limite (in produzione su Render: 330)
     # Worker della coda delle ricerche (War Room) nel processo dell'API; disattivato nei test.
     job_worker: bool = True
+    # «process»: la coda gira in un processo separato a bassa priorità (l'API risponde anche mentre la War Room calcola:
+    # sul piano gratuito di Render il controllo di salute oltre 5 s riavvia il servizio); «thread»: nello stesso processo.
+    job_worker_mode: str = "process"
     # Chiave per cifrare le credenziali salvate (generata in data_dir se assente).
     secret_key: str | None = None
     # Cache dei connettori (ore) prima di riscaricare una serie.

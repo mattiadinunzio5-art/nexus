@@ -70,10 +70,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 logger.info("%s ricerche interrotte rimesse in coda per la ripresa", n)
         worker = None
         if settings.job_worker and settings.env != "test":
-            from .services.jobs import Worker
+            from .services.jobs import ProcessWorker, Worker
 
-            worker = Worker(app.state.database, settings)
+            worker = ProcessWorker() if settings.job_worker_mode == "process" else Worker(app.state.database, settings)
             worker.start()
+        app.state.worker = worker
         logger.info("NEXUS %s avviato (%s, db=%s)", __version__, settings.env, settings.database_label)
         yield
         if worker:
