@@ -172,7 +172,7 @@ def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
 
 _MONTH_IT = {"gen": 1, "feb": 2, "mar": 3, "apr": 4, "mag": 5, "giu": 6, "lug": 7, "ago": 8, "set": 9, "ott": 10, "nov": 11, "dic": 12,
              "jan": 1, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "dec": 12}
-_CURR = {"dollar": "dollaro", "marc": "marco", "mark": "marco", "dm": "marco", "sterlin": "sterlina", "pound": "sterlina",
+_CURR = {"lir": "lira", "dollar": "dollaro", "marc": "marco", "mark": "marco", "dm": "marco", "sterlin": "sterlina", "pound": "sterlina",
          "franc": "franco", "ecu": "ecu", "yen": "yen", "peset": "peseta", "fiorin": "fiorino", "guilder": "fiorino"}
 _FIG = re.compile(r"(?<![\w.,/-])(\d{1,3}(?:(?:[.,]|\s(?=\d{3}\b))\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?![\w/-])")  # niente pezzi di date
 _MON = re.compile(r"\b(gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic|jan|may|jun|jul|aug|sep|oct|dec)[a-z]*\.?[\s-]*(1[6-9]\d\d|20\d\d)\b"
@@ -268,7 +268,7 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                     found = True
                     near_e = et[max(0, epos - 80):epos + 80]
                     cc, ce = _currencies(near_c), _currencies(near_e)
-                    if cc and ce and not cc & ce:
+                    if cc and ce and (not cc & ce or (cc - ce and ce - cc)):
                         problems.append(f"{fmt_num(v)}: la fonte parla di {', '.join(sorted(ce))}, non di {', '.join(sorted(cc))}")
                     em = _month_near(et, epos, 80)
                     if month and em and not _same_month(month, em):
@@ -297,6 +297,8 @@ def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = 
     facts = [set(terms(c.get("text", ""))) for c in claims if c.get("type") in ("documented_fact", "estimate", "to_verify", "interpretation")]
     union = set().union(*facts) if facts else set()
     series = [set(terms(e.get("label", ""))) - {"serie"} for e in (evidence or []) if e.get("kind") == "series"]
+    # Fonti raccolte (titolo ed ente): «mancano i comunicati della Banca d'Italia» quando un documento della Banca d'Italia è E1.
+    sources = [set(terms(f"{e.get('label', '')} {e.get('source', '')}")) for e in (evidence or []) if e.get("kind") == "passage"]
     out, removed = [], 0
     for c in claims:
         if c.get("type") == "missing":
@@ -306,7 +308,9 @@ def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = 
             if (_OFF_TOPIC.search(text) and c.get("stage")) or (len(ct) >= 2 and (
                     any(len(ct & f) >= max(2, int(len(ct) * 0.5 + 0.5)) for f in facts)
                     or (covered >= 0.7 and len(ct & union) >= 3)
-                    or any(len(st) >= 2 and len(ct & st) >= max(2, len(st) - 1) for st in series))):
+                    or any(len(st) >= 2 and len(ct & st) >= max(2, len(st) - 1) for st in series)
+                    or (re.search(r"fonti? primari|documenti? ufficial|comunicat|verbali|relazion", text, re.I)
+                        and any(len(ct & so) >= 2 for so in sources)))):
                 removed += 1
                 continue
         out.append(c)
@@ -314,9 +318,17 @@ def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = 
     return removed
 
 
+_WORDS_IT = {"devalorizzazione": "svalutazione", "devalutazione": "svalutazione"}
+
+
 def fix_italian(claims: list[dict]) -> None:
-    """Preposizioni articolate davanti a vocale: «nel ottobre» → «nell'ottobre»."""
+    """Preposizioni articolate davanti a vocale («nel ottobre» → «nell'ottobre»), «I specifici» → «Gli specifici», calchi."""
     for c in claims:
+        t = re.sub(r"\bI (?=s[^aeiouàèéìòù\s]|z|gn|ps|x|y)", "Gli ", c.get("text", ""))
+        t = re.sub(r"\bi (?=s[^aeiouàèéìòù\s]|z|gn|ps|x)", "gli ", t)
+        for a, b in _WORDS_IT.items():
+            t = re.sub(rf"\b{a}\b", b, t)
+        c["text"] = t
         c["text"] = re.sub(r"\b([Nn]el|[Dd]el|[Aa]l|[Dd]al|[Ss]ul) (?=[aeiouAEIOU])",
                            lambda m: {"nel": "nell'", "del": "dell'", "al": "all'", "dal": "dall'", "sul": "sull'"}[m.group(1).lower()]
                            .capitalize() if m.group(1)[0].isupper() else
@@ -388,13 +400,14 @@ class Runner:
         ))
         self.run.heartbeat_at = utcnow()  # il worker è vivo: la ricerca non va considerata interrotta
         self.db.commit()
+        self.mem(f"passo {self.ordinal} {agent}")
 
     def mem(self, phase: str) -> None:
         """Annota la memoria del processo nella fase (salvata subito): se il server cade, si sa dove e con quanta memoria."""
         from ..services.research import _rss_mb
 
         rss = _rss_mb()
-        if rss is None:
+        if rss is None or not hasattr(self.run, "checkpoint"):
             return
         cp = dict(self.run.checkpoint or {})
         cp["mem"] = {**(cp.get("mem") or {}), phase: round(rss)}
@@ -1047,6 +1060,11 @@ def execute(db: Session, run: ResearchRun, user: User, settings: Settings, clien
         run.result = r.synthesize(evidence, analyses, skeptic_claims, checks)
         run.result["critiques"] = skeptic_claims  # i rilievi della controanalisi entrano nelle Controargomentazioni
         r.review_result(run.result, evidence, analyses)
+        # Le correzioni della revisione modificano il dizionario già assegnato: senza questo, dopo un autoflush del database
+        # (le query dei controlli) le modifiche non venivano salvate e i «da verificare» tornavano fatti.
+        from sqlalchemy.orm.attributes import flag_modified
+
+        flag_modified(run, "result")
         run.status = "awaiting_approval"
         run.error = None
     except RateLimited:
