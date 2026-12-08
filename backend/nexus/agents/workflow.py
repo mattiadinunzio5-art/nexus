@@ -19,6 +19,7 @@ database, rete o file.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from collections import Counter
@@ -69,6 +70,7 @@ PER_DOC = 4         # passaggi massimi dallo stesso documento nella prima passat
 PASSAGE_CHARS = 1200
 COMPACT_CHARS = 450  # evidenze abbreviate per controanalisi e sintesi (le affermazioni sono già state estratte per tappa)
 MAX_STAGES = 10
+logger = logging.getLogger(__name__)
 _YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b")
 _ART = re.compile(r"\b(?:art(?:icol[oi])?|article)\.?\s*(\d{1,3})", re.I)
 WINDOW_VALUES = 36  # valori della serie riportati per la finestra della domanda
@@ -385,6 +387,19 @@ class Runner:
         self.run.heartbeat_at = utcnow()  # il worker è vivo: la ricerca non va considerata interrotta
         self.db.commit()
 
+    def mem(self, phase: str) -> None:
+        """Annota la memoria del processo nella fase (salvata subito): se il server cade, si sa dove e con quanta memoria."""
+        from ..services.research import _rss_mb
+
+        rss = _rss_mb()
+        if rss is None:
+            return
+        cp = dict(self.run.checkpoint or {})
+        cp["mem"] = {**(cp.get("mem") or {}), phase: round(rss)}
+        self.run.checkpoint = cp
+        self.db.commit()
+        logger.info("Ricerca #%s, fase %s: %.0f MB", self.run.id, phase, rss)
+
     def ai(self, role: str, user_prompt, max_tokens: int = 4000) -> tuple[dict, llm.LLMResult]:
         """`user_prompt` può essere una funzione della scala (1, 0.5, 0.25): se il fornitore risponde 413 (testo troppo
         lungo per il piano gratuito) la richiesta si ripete con le evidenze abbreviate, invece di far fallire l'agente."""
@@ -469,12 +484,14 @@ class Runner:
                              "ref": {"chunk_id": p.chunk_id, "document_id": p.document_id}, "source": p.source_label,
                              "injection_flag": p.injection_flag})
 
+        self.mem("ricerca: inizio")
         # Prima passata: i passaggi migliori per ogni query, al massimo PER_DOC per documento (evita che un solo testo lungo
         # occupi tutte le evidenze).
         for qq in plan["search_queries"]:
             passages, _ = research.retrieve(self.db, self.user, self.settings, qq, "hybrid", 6, doc_ids)
             for p in passages:
                 add(p, PER_DOC)
+        self.mem("ricerca: passaggi")
         # Copertura: ogni documento del progetto (o selezionato) non ancora rappresentato porta il suo passaggio più pertinente.
         if doc_ids:
             q_all = " ".join([self.run.question, *plan.get("search_queries", [])[1:3]])
@@ -484,10 +501,12 @@ class Runner:
                 passages, _ = research.retrieve(self.db, self.user, self.settings, q_all, "hybrid", 2, [did])
                 for p in (passages or self._best_chunk(did, q_all, plan.get("terms", [])))[:2]:
                     add(p, PER_DOC, MAX_PASSAGES + COVERAGE_EXTRA)
+        self.mem("ricerca: copertura documenti")
         # Tabelle: righe con numeri che nominano i concetti della domanda (importi, quote), che la ricerca a parole perde.
         q_rows = " ".join([self.run.question, *plan.get("sub_questions", [])[:3]])
         for p in research.expand_rows(self.db, self.user, q_rows, [], doc_ids or sorted({e["ref"]["document_id"] for e in evidence if e["kind"] == "passage"}), 4)[-4:]:
             add(p, PER_DOC + 2, MAX_PASSAGES + COVERAGE_EXTRA + 4)
+        self.mem("ricerca: righe di tabella")
         # Eventi: punteggio = numero di termini della domanda presenti in titolo/descrizione.
         tset = set(plan.get("terms", []))
         scored = []
@@ -506,6 +525,7 @@ class Runner:
             evidence.append({"kind": "event", "label": f"Evento: {e.title}", "text": text[:1500], "ref": {"event_id": e.id},
                              "source": f"Archivio storico NEXUS — attendibilità {RELIABILITY_IT.get(e.reliability, e.reliability)}, {n_src} fonti ({verified} verificate)",
                              "reliability": e.reliability, "verified_sources": verified, "injection_flag": False})
+        self.mem("ricerca: eventi")
         # Serie: selezionate esplicitamente o con nome pertinente; statistiche calcolate localmente.
         ids = self.run.options.get("series_ids") or []
         se_q = select(Series).where(Series.owner_id == self.user.id)
@@ -530,6 +550,7 @@ class Runner:
         window = question_window(self.run.question) or question_window(" ".join(plan.get("sub_questions", [])))
         for s in chosen:
             evidence.append(self._series_evidence(s, window))
+            self.mem(f"ricerca: serie {s.id}")
         # Fonti primarie prima delle secondarie (ordine stabile): E1, E2… sono le prime che gli agenti leggono e citano.
         rank = {"primary": 0, "": 1, "secondary": 2}
         passages = sorted((e for e in evidence if e["kind"] == "passage"), key=lambda e: rank.get(e.get("source_class", ""), 1))
@@ -579,7 +600,12 @@ class Runner:
         return scope
 
     def _series_evidence(self, s: Series, window: tuple[int, int] | None = None) -> dict:
-        inp = analytics.SeriesInput(s.id, s.name, s.frequency, s.unit, [(o.date, o.value) for o in s.observations])
+        from ..models import Observation
+
+        # Tuple leggere invece degli oggetti ORM (una serie giornaliera ne ha decine di migliaia).
+        obs = [tuple(r) for r in self.db.execute(select(Observation.date, Observation.value)
+                                                 .where(Observation.series_id == s.id).order_by(Observation.date))]
+        inp = analytics.SeriesInput(s.id, s.name, s.frequency, s.unit, obs)
         try:
             a = analytics.analyze(inp, [], level_metrics=s.category in {"stocks", "indices", "commodities", "precious_metals", "fx", "crypto", "gdp"})
             sm = a["summary"]
@@ -598,8 +624,7 @@ class Runner:
                 parts.append(f"test ADF p={round(adf['p_value'], 4)}")
             stats = {"summary": sm, "returns": a.get("returns"), "changes": a.get("changes"), "drawdown": a.get("drawdown")}
             if window:
-                vals = [(o.date, o.value) for o in s.observations
-                        if o.value is not None and o.date[:4].lstrip("-").isdigit() and window[0] <= int(o.date[:4]) <= window[1]]
+                vals = [(d, v) for d, v in obs if v is not None and d[:4].lstrip("-").isdigit() and window[0] <= int(d[:4]) <= window[1]]
                 if vals:
                     shown = window_sample(vals, window)
                     (d0, v0), (d1, v1) = vals[0], vals[-1]

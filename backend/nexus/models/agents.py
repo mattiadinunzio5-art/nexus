@@ -45,6 +45,11 @@ class ResearchRun(TimestampMixin, Base):
         """Fasi già completate e salvate (piano, ricerca, analisi, controanalisi)."""
         return [k for k in ("plan", "research", "analysis", "skeptic") if k in (self.checkpoint or {})]
 
+    @property
+    def memory(self) -> dict:
+        """Memoria del processo (MB) misurata durante le fasi: dice dove la ricerca era quando il server è caduto."""
+        return dict((self.checkpoint or {}).get("mem") or {})
+
     steps: Mapped[list["AgentStep"]] = relationship(cascade="all, delete-orphan", passive_deletes=True, order_by="AgentStep.ordinal")
 
 

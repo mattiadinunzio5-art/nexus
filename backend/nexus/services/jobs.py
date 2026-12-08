@@ -71,6 +71,14 @@ def process(database: Database, settings: Settings, run_id: int | None = None) -
         release_memory()
 
 
+def _mem_note(run) -> str:
+    mem = (run.checkpoint or {}).get("mem") or {}
+    if not mem:
+        return ""
+    last = list(mem)[-1]
+    return f" (ultima fase registrata: {last}, memoria {mem[last]} MB)"
+
+
 def release_memory() -> None:
     """Dopo ogni ricerca: libera gli oggetti e restituisce al sistema la memoria libera (glibc la tratterrebbe).
 
@@ -99,7 +107,7 @@ def _process(database: Database, settings: Settings, run_id: int | None = None) 
                            "I passaggi completati restano visibili; puoi avviarla di nuovo.")
             return True
         if run.attempts > MAX_ATTEMPTS:
-            _fail(db, run, f"Ricerca non completata dopo {MAX_ATTEMPTS} tentativi. Ultimo problema: {run.error or 'interruzione del server'}")
+            _fail(db, run, f"Ricerca non completata dopo {MAX_ATTEMPTS} tentativi. Ultimo problema: {run.error or 'interruzione del server' + _mem_note(run)}")
             return True
         resumed = bool(run.checkpoint)
         run.started_at = run.started_at or utcnow()
