@@ -484,3 +484,13 @@ def test_dates_are_not_figures_and_any_passage_can_confirm_a_value():
     c = [{"type": "documented_fact", "text": "Il regolamento è del 24 giugno 1988.", "evidence": ["E1"]},
          {"type": "documented_fact", "text": "Il tasso era all'8 a dicembre 1993.", "evidence": ["E2"]}]
     assert check_figures(c, ev) == 0
+
+
+def test_verifier_check_is_attached_to_the_right_claim():
+    from nexus.agents.workflow import _match_check
+
+    batch = [{"text": "Le privatizzazioni resero 7 mila miliardi nel 1993."},
+             {"text": "Il cambio arrivò a quasi 1 000 lire per marco a novembre."}]
+    assert _match_check(batch, {"n": 2, "start": "Le privatizzazioni resero 7 mila"}) is batch[0]
+    assert _match_check(batch, {"n": 2, "start": "Il cambio arrivò a quasi"}) is batch[1]
+    assert _match_check(batch, {"n": 1, "start": "Una frase del tutto diversa qui"}) is None
