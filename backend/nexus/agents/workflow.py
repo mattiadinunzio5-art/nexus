@@ -373,8 +373,10 @@ class Runner:
         from ..models import AgentStep
 
         self.ordinal += 1
-        if agent == "historian" and (output or {}).get("stage"):
-            self.stage_steps += 1  # le tappe sono già limitate da MAX_STAGES: non consumano il limite dei passi
+        if (agent == "historian" and (output or {}).get("stage")) or status == "failed":
+            # Le tappe sono già limitate da MAX_STAGES e i fallimenti dai tentativi della coda: non consumano il limite,
+            # che serve a fermare i cicli (prima una sintesi fallita per 413 faceva sforare una ricerca sana).
+            self.stage_steps += 1
         if self.ordinal - self.stage_steps > self.settings.max_agent_steps:
             raise StepLimitExceeded(f"Superato il limite di {self.settings.max_agent_steps} passi automatici.")
         self.run.steps.append(AgentStep(
@@ -407,7 +409,8 @@ class Runner:
         for k in (1.0, 0.5, 0.25, 0.125):
             user_prompt = build(k)
             try:
-                res = self.client.complete(prompts.ROLES[role], user_prompt, max_tokens)  # type: ignore[union-attr]
+                # Il fornitore gratuito conta anche i token di risposta richiesti nel limite della richiesta: si riducono con il testo.
+                res = self.client.complete(prompts.ROLES[role], user_prompt, max(1500, int(max_tokens * k)))  # type: ignore[union-attr]
                 break
             except llm.ProviderError as exc:
                 if "HTTP 413" in str(exc) and k > 0.125 and build(k / 2) != user_prompt:
@@ -1002,11 +1005,14 @@ def execute(db: Session, run: ResearchRun, user: User, settings: Settings, clien
 
     r = Runner(db, run, user, settings, client)
     r.ordinal = len(run.steps)  # ripresa: i passi già registrati restano
+    r.stage_steps = sum(1 for st in run.steps if st.status == "failed" or (st.agent == "historian" and (st.output or {}).get("stage")))
     cp = dict(run.checkpoint or {})
     run.status = "running"
 
     def save(phase: str, value=True) -> None:
         cp[phase] = value
+        if (run.checkpoint or {}).get("mem"):  # le misure di memoria scritte da Runner.mem restano
+            cp["mem"] = run.checkpoint["mem"]
         run.checkpoint = dict(cp)
         run.heartbeat_at = utcnow()
         db.commit()

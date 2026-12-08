@@ -395,3 +395,35 @@ def test_bare_month_space_thousands_italian_and_off_topic_missing():
     fix_italian(cl)
     assert cl[1]["text"].startswith("Nell'ottobre")
     assert drop_contradicted_missing(cl, ev) == 2 and cl[-1]["text"].startswith("Mancano i verbali")
+
+
+def test_failed_steps_do_not_consume_step_limit_and_413_reduces_tokens():
+    from types import SimpleNamespace
+
+    from nexus.agents import llm
+    from nexus.agents.workflow import Runner
+
+    class Fake:
+        tokens: list = []
+
+        def complete(self, system, user, max_tokens=4000):
+            self.tokens.append(max_tokens)
+            if max_tokens > 4000:
+                raise llm.ProviderError("Testo troppo lungo per il fornitore AI (HTTP 413): va diviso in parti più piccole.", retryable=False)
+            return SimpleNamespace(text='{"claims": []}')
+
+    r = Runner.__new__(Runner)
+    r.client = Fake()
+    r.ai("synthesizer", lambda k: "x" * int(100 * k), max_tokens=8000)
+    assert r.client.tokens == [8000, 4000]
+
+    class Run:
+        steps: list = []
+        heartbeat_at = None
+
+    r.run, r.settings, r.ordinal, r.stage_steps = Run(), SimpleNamespace(max_agent_steps=2), 0, 0
+    r.db = SimpleNamespace(commit=lambda: None)
+    for _ in range(5):
+        r.step("synthesizer", status="failed", executor="ai", summary="413")
+    r.step("planner", status="executed", executor="ai", summary="ok")
+    r.step("skeptic", status="executed", executor="ai", summary="ok")
