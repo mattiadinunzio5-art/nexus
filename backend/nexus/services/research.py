@@ -142,6 +142,8 @@ def expand_tables(db: Session, user: User, passages: list[Passage], max_extra: i
 _NUMTOK = re.compile(r"(?<![\w.])\d[\d.,]*(?![\w])")
 
 
+MAX_ROW_SCAN = 300  # passaggi letti al massimo per cercare righe di tabella
+
 _ROW = re.compile(r"([A-ZÀ-Ý][\w'’.*-]*(?:\s+(?:[a-zà-ÿ'’]{1,4}\s+)?[A-ZÀ-Ýa-zà-ÿ][\w'’.*-]*){0,3})\*?((?:\s+[-–]?\d[\d.,]*%?){2,12})")
 
 
@@ -174,28 +176,36 @@ def expand_rows(db: Session, user: User, q: str, passages: list[Passage], docume
     if not forms:
         return passages
     have = {p.chunk_id for p in passages}
-    rows = db.execute(
-        select(DocumentChunk, Document, Source)
-        .join(Document, Document.id == DocumentChunk.document_id)
-        .outerjoin(Source, Source.id == Document.source_id)
-        .where(DocumentChunk.document_id.in_(docs), DocumentChunk.owner_id.in_(owners))
-        .limit(4000)
+    from sqlalchemy import or_
+
+    # Il database filtra i passaggi che contengono almeno un concetto della domanda: in memoria arrivano solo id e testo
+    # di pochi passaggi (sul server gratuito caricare migliaia di passaggi interi faceva cadere la ricerca).
+    cand = db.execute(
+        select(DocumentChunk.id, DocumentChunk.text, DocumentChunk.ordinal)
+        .where(DocumentChunk.document_id.in_(docs), DocumentChunk.owner_id.in_(owners),
+               or_(*[DocumentChunk.text.ilike(f"%{f}%") for f in list(dict.fromkeys(forms))[:12]]))
+        .limit(MAX_ROW_SCAN)
     ).all()
     scored = []
-    for c, d, s in rows:
-        if c.id in have:
+    for cid, ctext, ordinal in cand:
+        if cid in have:
             continue
         best = 0
-        for ln in _row_lines(c.text):
+        for ln in _row_lines(ctext):
             words = {stem(w) for w in terms(ln)}
             hit = sum(1 for f in set(forms) if f in words or any(w.startswith(f) for w in words if len(f) >= 5))
             best = max(best, hit)
         if best:
-            scored.append((best, c, d, s))
-    scored.sort(key=lambda x: (-x[0], x[1].ordinal))
+            scored.append((best, ordinal, cid))
+    scored.sort(key=lambda x: (-x[0], x[1]))
     low = min((p.score for p in passages), default=0.0)
     extra = []
-    for _, c, d, s in scored[:max_extra]:
+    top = [cid for _, _, cid in scored[:max_extra]]
+    rows = {c.id: (c, d, s) for c, d, s in db.execute(
+        select(DocumentChunk, Document, Source).join(Document, Document.id == DocumentChunk.document_id)
+        .outerjoin(Source, Source.id == Document.source_id).where(DocumentChunk.id.in_(top or [-1]))).all()}
+    for cid in top:
+        c, d, s = rows[cid]
         label = format_citation(s) if s else f"{d.title}" + (f" — {d.author}" if d.author else "") + " [documento senza scheda bibliografica]"
         extra.append(Passage(c.id, d.id, d.title, c.page, c.locator, c.text, round(low * 0.85, 4), c.injection_flag, label))
     return passages + extra
@@ -258,8 +268,16 @@ def series_context(db: Session, user: User, project_id: int, question: str, max_
         shown = vals[::step] + ([vals[-1]] if (len(vals) - 1) % step else [])
         cut = 7 if s.frequency in ("M", "W", "D", "Q") else 4
         span = f"{window[0]}–{window[1]}" if window else f"{vals[0][0][:4]}–{vals[-1][0][:4]}"
+        hi = max(vals, key=lambda x: x[1])
+        lo = min(vals, key=lambda x: x[1])
+        (d0, v0), (d1, v1) = vals[0], vals[-1]
+        change = f"; variazione dal primo all'ultimo valore ({d0[:cut]} → {d1[:cut]}): {fmt_num(v1 - v0)}"
+        if v0:
+            change += f" ({(v1 / v0 - 1) * 100:+.1f}%)"
         text = (f"Serie «{s.name}» ({s.unit or 'unità n.d.'}), valori {span}: "
-                + ", ".join(f"{d[:cut]}: {fmt_num(v)}" for d, v in shown) + ".")
+                + ", ".join(f"{d[:cut]}: {fmt_num(v)}" for d, v in shown)
+                + f". Massimo {fmt_num(hi[1])} ({hi[0][:cut]}), minimo {fmt_num(lo[1])} ({lo[0][:cut]}){change}."
+                + " Calcoli di NEXUS sui dati della serie.")
         out.append({"label": f"Serie: {s.name} — {s.source_label}", "text": text})
     return out
 
@@ -321,6 +339,18 @@ def ask(db: Session, user: User, settings: Settings, question: str, document_ids
     )
 
 
+def _passage_classes(db: Session, passages) -> dict[int, str]:
+    """Classe (primaria/secondaria) della scheda di ogni documento dei passaggi; "" se non classificabile."""
+    from .studio import classify_evidence
+
+    out: dict[int, str] = {}
+    for did in {p.document_id for p in passages}:
+        d = db.get(Document, did)
+        src = db.get(Source, d.source_id) if d is not None and d.source_id else None
+        out[did] = (src.evidence_class or classify_evidence(src)) if src is not None else ""
+    return out
+
+
 def _ask_ai(db: Session, user: User, settings: Settings, question: str, passages, translations: list[str] | None = None,
             series_ctx: list[dict] | None = None) -> AskOut:
     from ..agents import guard, llm, prompts
@@ -339,9 +369,13 @@ def _ask_ai(db: Session, user: User, settings: Settings, question: str, passages
         return AskOut(question=question, mode="ai_grounded", provider=client.provider, model=client.model, passages=[],
                       claims=[Claim(type="missing", text="Nessun passaggio dell'archivio risponde alla domanda.", support="none", evidence=[])],
                       disclaimer=AI_DISCLAIMER + " Il modello non è stato interrogato perché non c'erano evidenze.")
+    # Fonti primarie prima e marcate come tali: il modello deve citarle per prime (non un'enciclopedia).
+    cls = _passage_classes(db, passages)
+    passages = sorted(passages, key=lambda p: {"primary": 0, "": 1, "secondary": 2}.get(cls.get(p.document_id, ""), 1))
     ids = {f"E{i}": p for i, p in enumerate(passages, start=1)}
     sids = {f"S{i}": x for i, x in enumerate(series_ctx or [], start=1)}
-    block = "\n".join([wrap_untrusted(k, f"{p.document_title}, {p.locator}", p.text) for k, p in ids.items()]
+    tag = {"primary": " [fonte primaria]", "secondary": " [fonte secondaria]"}
+    block = "\n".join([wrap_untrusted(k, f"{p.document_title}, {p.locator}{tag.get(cls.get(p.document_id, ''), '')}", p.text) for k, p in ids.items()]
                       + [wrap_untrusted(k, x["label"], x["text"]) for k, x in sids.items()])
     try:
         res = client.complete(prompts.ROLES["synthesizer"], f"Domanda: {question}\n\nEvidenze:\n{block}")
@@ -352,6 +386,8 @@ def _ask_ai(db: Session, user: User, settings: Settings, question: str, passages
                                                                 **{k: {"text": x["text"]} for k, x in sids.items()}})
     chunk_of = {k: p.chunk_id for k, p in ids.items()}
     for c in claims:
+        order = list(ids) + list(sids)
+        c["evidence"] = sorted(c["evidence"], key=lambda e: order.index(e) if e in order else 999)  # primarie prima
         c["citations"] = list(dict.fromkeys(citation_of(ids[e]) if e in ids else sids[e]["label"] for e in c["evidence"]))
         c["evidence"] = [chunk_of[e] for e in c["evidence"] if e in chunk_of]
     from . import activity
