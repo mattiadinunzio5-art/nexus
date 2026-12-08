@@ -433,12 +433,26 @@ def figure_conflicts(text: str) -> list[str]:
         unit = f"{m.group(2).lower()} di {m.group(3).lower()}"
         by_unit.setdefault(unit, set()).add(float(m.group(1).replace(",", ".")))
     out = []
+    paras = [p for p in re.split(r"\n\s*\n|\n", text or "") if p.strip()]
     for unit, vals in by_unit.items():
         top = sorted(vals, reverse=True)
         big = [v for v in top if v >= top[0] * 0.75]  # valori dello stesso ordine del massimo
         if len(big) >= 2 and big[0] > big[-1] * 1.05:
+            if _explained(paras, big):
+                continue  # il testo dice perché le cifre differiscono: non è più un conflitto
             out.append(f"{', '.join(f'{v:g}' for v in sorted(big))} {unit}")
     return out
+
+
+_EXPLAIN = re.compile(r"differenz|discrepan|divergen|non coincid|stime divers|cifre divers|fonti divers|mentre (?:secondo|per)|"
+                      r"a seconda|includ|esclud|al netto|al lordo|prezzi correnti|prezzi costanti|nominal|reale|differ|whereas", re.I)
+
+
+def _explained(paras: list[str], vals: list[float]) -> bool:
+    """Un paragrafo che nomina almeno due delle cifre in conflitto e spiega la differenza (fonti, definizioni, prezzi)."""
+    def has(p: str, v: float) -> bool:
+        return any(x in p for x in {f"{v:g}", f"{v:g}".replace(".", ",")})
+    return any(sum(has(p, v) for v in vals) >= 2 and _EXPLAIN.search(p) for p in paras)
 
 
 def _content_coverage(db: Session, user: User, r: Report) -> list[CheckItem]:
@@ -481,8 +495,10 @@ def _content_coverage(db: Session, user: User, r: Report) -> list[CheckItem]:
         # restano nei Limiti come «[Da verificare]», il rapporto non è pronto (pronto deve voler dire controllato).
         CheckItem(key="run_approved", label="La ricerca da cui nasce il rapporto è approvata", ok=run.status == "approved", blocking=True,
                   detail="Approvata" if run.status == "approved" else "Ricerca non ancora approvata nella War Room"),
-        CheckItem(key="figures_consistent", label="Nessuna cifra in conflitto per la stessa grandezza", ok=not conflicts, blocking=False,
-                  detail=("Da spiegare: " + " | ".join(conflicts[:3])) if conflicts else "Nessun conflitto rilevato"),
+        # Blocca finché il testo non sceglie una cifra o spiega in un paragrafo perché le fonti differiscono.
+        CheckItem(key="figures_consistent", label="Nessuna cifra in conflitto per la stessa grandezza", ok=not conflicts, blocking=True,
+                  detail=("Da scegliere o spiegare nello stesso paragrafo (fonti, definizioni, prezzi): " + " | ".join(conflicts[:3]))
+                  if conflicts else "Nessun conflitto rilevato o conflitti spiegati"),
         CheckItem(key="content_to_verify", label="Nessun dato resta «da verificare» sulle fonti", ok=not to_verify, blocking=True,
                   detail=(f"{len(to_verify)} da controllare (sezione Limiti): " + " | ".join(t[:90] for t in to_verify[:3])) if to_verify
                   else "Nessun dato in sospeso"),

@@ -255,3 +255,97 @@ def test_series_context_reports_change_and_maximum(client):
     t = series_context(db, user, pid, "Quanto si svalutò la lira nel 1992?")[0]["text"]
     assert "Massimo 894 (1992-12)" in t and "+18.0%" in t
     db.close()
+
+
+def test_ai_shrinks_prompt_on_413_and_stage_steps_do_not_hit_limit():
+    from types import SimpleNamespace
+
+    from nexus.agents import llm
+    from nexus.agents.workflow import Runner
+
+    class Fake:
+        def __init__(self):
+            self.sizes = []
+
+        def complete(self, system, user, max_tokens=4000):
+            self.sizes.append(len(user))
+            if len(user) >= 500:
+                raise llm.ProviderError("Testo troppo lungo per il fornitore AI (HTTP 413): va diviso in parti più piccole.", retryable=False)
+            return SimpleNamespace(text='{"claims": []}')
+
+    r = Runner.__new__(Runner)
+    r.client = Fake()
+    data, _ = r.ai("skeptic", lambda k: "x" * int(1000 * k))
+    assert data == {"claims": []} and r.client.sizes == [1000, 500, 250]
+
+    class Run:
+        steps: list = []
+        heartbeat_at = None
+
+    r.run, r.settings, r.ordinal, r.stage_steps = Run(), SimpleNamespace(max_agent_steps=3), 0, 0
+    r.db = SimpleNamespace(commit=lambda: None)
+    for i in range(8):
+        r.step("historian", status="executed", executor="ai", summary="t", output={"stage": f"s{i}"})
+    r.step("economist", status="executed", executor="ai", summary="e")
+    assert r.ordinal == 9
+
+
+def test_window_sample_keeps_question_year_complete():
+    from nexus.agents.workflow import window_sample
+
+    vals = [(f"{y}-{m:02d}", float(y * 100 + m)) for y in (1991, 1992, 1993) for m in range(1, 13)]
+    vals += [(f"1994-{m:02d}", 0.0) for m in range(1, 13)]
+    shown = window_sample(vals, (1991, 1994))
+    months_92_93 = [d for d, _ in shown if d[:4] in ("1992", "1993")]
+    assert len(months_92_93) == 24 and len(shown) <= 36
+
+
+def test_figure_conflict_explained_in_paragraph_is_not_a_conflict():
+    from nexus.services.studio import figure_conflicts
+
+    t = "Il piano valeva 12,7 miliardi di dollari.\nAltre fonti parlano di 14 miliardi di dollari."
+    assert figure_conflicts(t)
+    t2 = t + "\nLa differenza tra 12,7 e 14 miliardi di dollari dipende dal fatto che la seconda cifra include i prestiti."
+    assert figure_conflicts(t2) == []
+
+
+def test_isbn_and_page_lookup_without_doi(client, monkeypatch):
+    import httpx
+
+    from nexus.research import citations
+
+    def handler(req):
+        if "openlibrary" in str(req.url):
+            return httpx.Response(200, json={"title": "La lira e lo SME", "publish_date": "1994", "publishers": ["Il Mulino"]})
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              html="<title>Relazione annuale 1992</title><p>Banca d'Italia, Relazione annuale sul 1992, maggio 1993.</p>")
+
+    c = httpx.Client(transport=httpx.MockTransport(handler))
+    assert citations.isbn_lookup("978-88-15-00000-0", client=c).metadata["year"] == 1994
+    assert citations.page_lookup("http://localhost/x", client=c).status == "not_found"  # niente rete interna
+    monkeypatch.setattr(citations, "_public_host", lambda h: True)
+    monkeypatch.setattr(citations, "page_lookup", lambda url: citations.RegistryResult(
+        "found", "ok", {"registry": "Pagina originale (URL)", "registry_url": url, "title": "Relazione annuale 1992",
+                        "titles": ["Relazione annuale 1992"], "text": "Banca d'Italia, Relazione annuale sul 1992, maggio 1993."}))
+    s = client.post("/api/sources", json={"source_type": "document", "title": "Relazione annuale sul 1992", "year": 1993,
+                                          "authors": ["Banca d'Italia"], "url": "https://www.bancaditalia.it/relazione-1992"}).json()
+    v = client.post(f"/api/sources/{s['id']}/verify", json={"method": "registry", "note": ""}).json()
+    assert v["verification_status"] == "verified_registry", v
+
+
+def test_document_table_becomes_series(client):
+    from nexus.services.doc_tables import parse_number, tables_in_text
+
+    assert parse_number("1.239,1") == 1239.1 and parse_number("806,9") == 806.9 and parse_number("1.239") == 1239
+    txt = ("Tavola 3. Cambio lira/marco e tasso di sconto. 1992-07 757,7 13,75 1992-08 759,7 13,75 1992-09 806,9 15,00 "
+           "1992-10 882,0 15,00 1992-11 859,5 14,00 1992-12 894,0 13,00 Fonte: Banca d'Italia. Anni 1990 1991 1992 1993.")
+    t = tables_in_text(txt)
+    assert len(t) == 1 and t[0][2] == ("1992-09", [806.9, 15.0]) and len(t[0]) == 6
+    d = client.post("/api/documents", files={"file": ("t.txt", txt.encode())},
+                    data={"title": "Bollettino 1993", "category": "source_material"}).json()
+    tabs = client.get(f"/api/documents/{d['id']}/tables").json()
+    assert tabs and tabs[0]["columns"] == 2
+    s = client.post(f"/api/documents/{d['id']}/tables/0/series", json={"column": 0, "name": "Lire per marco", "unit": "lire", "category": "fx"})
+    assert s.status_code == 201, s.text
+    out = s.json()
+    assert "Bollettino 1993" in out["source_label"] and out["import_warnings"]

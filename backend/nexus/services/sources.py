@@ -130,10 +130,7 @@ def verify_source(db: Session, user: User, source_id: int, method: str, note: st
 
             celex = celex_of(s.url or "", getattr(s, "identifier", "") or "", s.notes if hasattr(s, "notes") else "")
             if not celex:
-                raise ValidationFailedError("La verifica su registro richiede un DOI o, per gli atti dell'UE, il numero CELEX nell'URL "
-                                            "(es. eur-lex.europa.eu/…?uri=CELEX:31971D0066). Le altre fonti (resoconti parlamentari, FRUS, "
-                                            "Banca d'Italia, Normattiva…) si verificano sull'originale: method «user» con una nota su "
-                                            "dove e come è stata controllata (es. «confrontata con la pagina 137 del volume a stampa»).")
+                return _verify_isbn_or_page(db, user, s)
             res = eurlex_lookup(celex)
             if res.status == "unavailable":
                 raise ValidationFailedError(res.note)
@@ -183,6 +180,40 @@ def verify_source(db: Session, user: User, source_id: int, method: str, note: st
     s.verified_at = utcnow()
     activity.record(db, user=user, actor="user", action="source.verify", entity_type="source", entity_id=s.id,
                     summary=f"Verifica fonte «{s.title[:60]}»: {s.verification_status}")
+    db.commit()
+    db.refresh(s)
+    return s
+
+
+def _verify_isbn_or_page(db: Session, user: User, s: Source) -> Source:
+    """Senza DOI né CELEX: libri con ISBN su Open Library, altre fonti sulla pagina dell'URL (titolo e anno nella pagina)."""
+    from ..research.citations import compare_eurlex, compare_page, isbn_lookup, page_lookup, registry_verdict
+
+    if s.isbn:
+        res, compare = isbn_lookup(s.isbn), compare_eurlex
+    elif s.url:
+        res, compare = page_lookup(s.url), compare_page
+    else:
+        raise ValidationFailedError("La verifica automatica richiede un DOI, un ISBN, un numero CELEX o l'URL della pagina originale. "
+                                    "Per i documenti solo a stampa usa method «user» con una nota su dove li hai controllati "
+                                    "(es. «confrontata con la pagina 137 del volume a stampa»).")
+    if res.status == "unavailable":
+        raise ValidationFailedError(res.note + " In alternativa: method «user» con una nota su dove l'hai controllata.")
+    meta, checked = res.metadata, utcnow().isoformat()
+    base = {"registry": meta.get("registry", "Open Library (ISBN)" if s.isbn else "Pagina originale (URL)"),
+            "registry_url": meta.get("registry_url", ""), "checked_at": checked}
+    if res.status == "not_found":
+        s.verification_status, s.verification_note = "not_found", res.note
+        s.verification_details = {**base, "doi_exists": False, "fields": {}}
+    else:
+        fields = compare(s, meta)
+        fields.pop("celex", None)
+        s.verification_status, s.verification_note = registry_verdict(fields)
+        s.verification_details = {**base, "doi_exists": True, "fields": fields,
+                                  "registry_metadata": {k: meta.get(k) for k in ("title", "year", "publisher")}}
+    s.verified_at = utcnow()
+    activity.record(db, user=user, actor="user", action="source.verify", entity_type="source", entity_id=s.id,
+                    summary=f"Verifica fonte «{s.title[:60]}» su {base['registry']}: {s.verification_status}")
     db.commit()
     db.refresh(s)
     return s

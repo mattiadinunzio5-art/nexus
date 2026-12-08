@@ -246,6 +246,26 @@ export function GraphPage() {
             {graph.data.stats.shown_nodes}/{graph.data.stats.entities} entità · {graph.data.stats.shown_edges} relazioni mostrate · {graph.data.stats.components} componenti ·
             documentate {graph.data.stats.by_provenance.sourced}, ipotesi utente {graph.data.stats.by_provenance.user_hypothesis}, ipotesi AI {graph.data.stats.by_provenance.ai_hypothesis}
           </p>
+          {!!graph.data.stats.bridges?.length && (
+            <div className="mt-3 rounded border border-steel-200 p-3 text-sm">
+              <p className="font-medium">Parti del grafo scollegate: collegamenti trovati nei documenti del progetto</p>
+              <p className="text-xs text-steel-500">Le due entità sono nominate nello stesso passaggio. Leggi il passaggio prima di collegarle.</p>
+              <ul className="mt-2 space-y-2">
+                {graph.data.stats.bridges.map((b) => (
+                  <li key={`${b.source_entity_id}-${b.target_entity_id}`}>
+                    <span className="font-medium">{b.source_name}</span> ↔ <span className="font-medium">{b.target_name}</span>
+                    <span className="block text-xs text-steel-500">«{b.quote}»</span>
+                    <Button className="mt-1" onClick={async () => {
+                      const x = await api.createRelation({ source_entity_id: b.source_entity_id, target_entity_id: b.target_entity_id, relation_type: 'related_to',
+                        provenance: 'sourced', chunk_id: b.chunk_id, evidence_note: b.quote });
+                      await linkToActiveProject(scope.projectId, 'relation', x.id);
+                      await graph.reload();
+                    }}>Collega</Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </>
       ))}
     </>
