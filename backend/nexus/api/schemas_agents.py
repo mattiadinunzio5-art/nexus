@@ -51,6 +51,7 @@ class RunOut(ORMModel):
     heartbeat_at: UTCDateTime | None = None
     started_at: UTCDateTime | None = None
     checkpoint_phases: list[str] = []
+    memory: dict = {}
     created_at: UTCDateTime
     steps: list[StepOut]
 
