@@ -71,6 +71,39 @@ PASSAGE_CHARS = 1200
 COMPACT_CHARS = 450  # evidenze abbreviate per controanalisi e sintesi (le affermazioni sono già state estratte per tappa)
 MAX_STAGES = 10
 logger = logging.getLogger(__name__)
+
+
+class _PeakSampler:
+    """Filo leggero che legge la memoria del processo ogni 0,5 s e ne tiene il massimo tra due misure di fase."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self.peak = 0.0
+        self._lock = threading.Lock()
+        self._started = False
+
+    def _loop(self) -> None:
+        from ..services.research import _rss_mb
+
+        while True:
+            v = _rss_mb() or 0.0
+            with self._lock:
+                self.peak = max(self.peak, v)
+            time.sleep(0.5)
+
+    def take(self, current: float) -> float:
+        import threading
+
+        if not self._started:
+            self._started = True
+            threading.Thread(target=self._loop, name="nexus-mem-peak", daemon=True).start()
+        with self._lock:
+            p, self.peak = max(self.peak, current), current
+        return p
+
+
+_PEAK = _PeakSampler()
 _YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b")
 _ART = re.compile(r"\b(?:art(?:icol[oi])?|article)\.?\s*(\d{1,3})", re.I)
 WINDOW_VALUES = 36  # valori della serie riportati per la finestra della domanda
@@ -161,7 +194,8 @@ def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
         ev.sort(key=lambda i: {"primary": 0, "": 1, "secondary": 2}.get(cls.get(i, ""), 1))
         c["evidence"] = ev
         passages = [i for i in ev if i in cls and evidence_kind(evidence, i) == "passage"]
-        if (has_primary and c.get("type") == "documented_fact" and passages and all(cls[i] == "secondary" for i in passages)
+        if (has_primary and c.get("type") in ("documented_fact", "estimate", "interpretation") and passages
+                and all(cls[i] == "secondary" for i in passages)
                 and _SPECIFIC.search(c.get("text", ""))):
             c["type"] = "to_verify"
             c["note"] = ("Dato puntuale sostenuto solo da fonti secondarie: va controllato sulle fonti primarie del progetto "
@@ -446,8 +480,11 @@ class Runner:
         rss = _rss_mb()
         if rss is None or not hasattr(self.run, "checkpoint"):
             return
+        peak = _PEAK.take(rss)
         cp = dict(self.run.checkpoint or {})
-        cp["mem"] = {**(cp.get("mem") or {}), phase: round(rss)}
+        # «attuale/picco dall'ultima misura @ora»: un picco tra due fasi (non solo il valore alla fine) e l'ora per
+        # confrontarla con i momenti in cui il server smette di rispondere.
+        cp["mem"] = {**(cp.get("mem") or {}), phase: f"{round(rss)}/{round(peak)} MB @{utcnow():%H:%M:%S}"}
         self.run.checkpoint = cp
         self.db.commit()
         logger.info("Ricerca #%s, fase %s: %.0f MB", self.run.id, phase, rss)
