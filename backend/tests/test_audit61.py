@@ -366,7 +366,7 @@ def test_check_figures_flags_wrong_currency_and_month_and_drops_contradicted_mis
     assert claims[1]["type"] == "to_verify" and "1992-08" in claims[1]["note"] and claims[2]["type"] == "documented_fact"
     assert drop_contradicted_missing(claims) == 1 and all(c["type"] != "missing" for c in claims)
     vals = [("1992-07", 757.7), ("1992-08", 759.7), ("1992-09", 806.9), ("1992-10", 882.0), ("1992-12", 894.0), ("1992-11", 859.5)]
-    assert "+18.0%" in largest_move(vals) and "(1992-07)" in largest_move(vals)
+    assert "+18.0%" in largest_move(vals) and "(1992-07)" in largest_move(vals) and "6 mesi" in largest_move(vals)
 
 
 def test_project_graph_includes_entities_extracted_from_project_documents(client):
@@ -379,3 +379,19 @@ def test_project_graph_includes_entities_extracted_from_project_documents(client
                                               "provenance": "user_hypothesis"})
     g = client.get("/api/graph", params={"project_id": p["id"]}).json()
     assert len(g["nodes"]) == 2 and len(g["edges"]) == 1
+
+
+def test_bare_month_space_thousands_italian_and_off_topic_missing():
+    from nexus.agents.workflow import check_figures, drop_contradicted_missing, fix_italian
+
+    ev = [{"id": "E1", "kind": "passage", "text": "Fino agli inizi di aprile si avvicinò a 1.000 lire per marco."},
+          {"id": "E2", "kind": "series", "label": "Serie: Cambio lira marco", "text": "x"}]
+    cl = [{"type": "interpretation", "text": "Arrivò a quasi 1 000 lire per marco a novembre.", "evidence": ["E1"]},
+          {"type": "documented_fact", "text": "Nel ottobre 1992 la lira cadde.", "evidence": []},
+          {"type": "missing", "text": "I dati sul movimento del cambio lira-marco non sono presenti.", "evidence": []},
+          {"type": "missing", "text": "Nessun documento della tappa riguarda la crisi del 1992.", "stage": "1988", "evidence": []},
+          {"type": "missing", "text": "Mancano i verbali del Comitato dei governatori.", "evidence": []}]
+    assert check_figures(cl, ev) == 1 and "04" in cl[0]["note"]
+    fix_italian(cl)
+    assert cl[1]["text"].startswith("Nell'ottobre")
+    assert drop_contradicted_missing(cl, ev) == 2 and cl[-1]["text"].startswith("Mancano i verbali")
