@@ -104,11 +104,13 @@ class FakeLLM(llm.LLMClient):
         self.fail_roles = fail_roles
 
     def complete(self, system, user, max_tokens=4000):
-        role = next(r for r in ("PLANNER", "HISTORIAN", "ECONOMIST", "QUANT", "SKEPTIC", "SYNTHESIZER") if f"Ruolo: {r}" in system)
+        role = next(r for r in ("PLANNER", "HISTORIAN", "ECONOMIST", "QUANT", "SKEPTIC", "SYNTHESIZER", "VERIFICATORE") if f"Ruolo: {r}" in system)
         self.calls.append((role, system, user))
         if role in self.fail_roles:
             raise llm.ProviderError("simulato: servizio non disponibile", retryable=True)
-        if role == "PLANNER":
+        if role == "VERIFICATORE":
+            body = {"checks": [{"n": 1, "verdict": "supported", "reason": "", "fixed_text": ""}]}
+        elif role == "PLANNER":
             body = {"sub_questions": ["Che cosa decise la conferenza?"], "search_queries": ["dollaro oro"]}
         elif role == "SYNTHESIZER":
             body = {"claims": [

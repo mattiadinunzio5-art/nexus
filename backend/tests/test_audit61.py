@@ -444,3 +444,32 @@ def test_pound_value_attributed_to_lira_is_flagged_and_italian_fixes():
     fix_italian(cl)
     assert cl[2]["text"] == "Gli specifici impegni e la svalutazione."
     assert drop_contradicted_missing(cl, ev) == 1
+
+
+def test_verifier_flags_unsupported_and_fixes_italian_keeping_figures():
+    import json as _json
+    from types import SimpleNamespace
+
+    from nexus.agents.workflow import Runner, check_figures
+
+    class Fake:
+        def complete(self, system, user, max_tokens=4000):
+            return SimpleNamespace(text=_json.dumps({"checks": [
+                {"n": 1, "verdict": "unsupported", "reason": "Il 13 settembre è il riallineamento; la sospensione è del 17.", "fixed_text": ""},
+                {"n": 2, "verdict": "supported", "reason": "", "fixed_text": "L'Italia e il Regno Unito abbandonarono lo SME nel 1992."},
+                {"n": 3, "verdict": "supported", "reason": "", "fixed_text": "Il cambio arrivò a 900 lire."}]}))
+
+    r = Runner.__new__(Runner)
+    r.client, r.steps = Fake(), []
+    r.step = lambda *a, **k: r.steps.append(k)
+    ev = [{"id": "E1", "kind": "passage", "label": "Ciampi", "text": "Il 13 settembre la lira fu riallineata; il 17 sospese gli accordi."}]
+    claims = [{"type": "documented_fact", "text": "La lira sospese gli accordi il 13 settembre 1992.", "evidence": ["E1"]},
+              {"type": "documented_fact", "text": "L'Italia, assieme al Regno Unito, abbandonarono lo SME nel 1992.", "evidence": ["E1"]},
+              {"type": "documented_fact", "text": "Il cambio arrivò a 1000 lire.", "evidence": ["E1"]}]
+    assert r.verify(claims, ev) == 1
+    assert claims[0]["type"] == "to_verify" and "17" in claims[0]["note"]
+    assert claims[1]["text"].startswith("L'Italia e il Regno Unito") and claims[2]["text"] == "Il cambio arrivò a 1000 lire."
+    # niente falso allarme quando la frase nomina il mese giusto o un periodo
+    ser = [{"id": "E2", "kind": "series", "text": "x", "stats": {"window": {"values": [["1991-01-01", 760.0], ["1994-12-01", 1039.1]]}}}]
+    c = [{"type": "documented_fact", "text": "Da gennaio 1991 a 1039,1 lire a dicembre 1994.", "evidence": ["E2"]}]
+    assert check_figures(c, ser) == 0

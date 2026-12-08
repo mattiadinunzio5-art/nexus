@@ -17,7 +17,7 @@ import { useDraft } from '../lib/useStickyState';
 import { useAppState, useContextPanel } from '../state/AppState';
 
 export const AGENT_LABEL: Record<AgentStep['agent'], string> = {
-  planner: 'Planner', researcher: 'Ricerca', historian: 'Historian', economist: 'Economist', quant: 'Quant Analyst', skeptic: 'Skeptic', synthesizer: 'Synthesizer',
+  planner: 'Planner', researcher: 'Ricerca', historian: 'Historian', economist: 'Economist', quant: 'Quant Analyst', skeptic: 'Skeptic', synthesizer: 'Synthesizer', verifier: 'Verificatore', reviewer: 'Controlli finali',
 };
 const PHASE: Record<string, string> = { plan: 'piano', research: 'ricerca delle evidenze', analysis: 'analisi', skeptic: 'controanalisi' };
 

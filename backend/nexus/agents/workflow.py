@@ -225,6 +225,21 @@ def _same_month(a: str, b: str) -> bool:
     return a[-2:] == b[-2:] and (len(a) == 2 or len(b) == 2 or a[:4] == b[:4])
 
 
+def _claim_months(text: str) -> set[str]:
+    out = set()
+    for m in _MON.finditer(text or ""):
+        out.add(f"{m.group(2)}-{_MONTH_IT[m.group(1)[:3].lower()]:02d}" if m.group(1) else f"{m.group(3)}-{m.group(4)}")
+    for m in _BARE_MON.finditer(text or ""):
+        out.add(f"{_MONTH_IT[m.group(1)[:3].lower()]:02d}")
+    return out
+
+
+def _is_range(text: str, pos: int) -> bool:
+    """Cifra riferita a un periodo («giugno–settembre», «tra maggio e luglio»): il mese singolo non si confronta."""
+    near = text[max(0, pos - 60):pos + 60]
+    return len(_BARE_MON.findall(near)) + len(_MON.findall(near)) >= 2 and bool(re.search(r"[–-]|\btra\b|\bfra\b|\bda\b.*\ba\b", near))
+
+
 def check_figures(claims: list[dict], evidence: list[dict]) -> int:
     """Confronta le cifre di ogni affermazione con le evidenze citate: valuta sbagliata («per dollaro» dove la fonte dice
     «per marco»), mese sbagliato (il valore della serie in quel mese è diverso) o cifra assente. Le affermazioni
@@ -241,7 +256,8 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
         problems = []
         for v, pos in _figures(text)[:6]:
             near_c = text[max(0, pos - 50):pos + 50]
-            month = _month_near(text, pos)
+            month = None if _is_range(text, pos) else _month_near(text, pos)
+            months_in_claim = _claim_months(text)
             found = False
             for e in cited:
                 if e["kind"] == "series":
@@ -253,6 +269,9 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                             found = True
                         elif any(abs(y - v) <= max(abs(y) * 0.006, 0.051) for y in by_month.values()):
                             d_ok = next(d for d, y in by_month.items() if abs(y - v) <= max(abs(y) * 0.006, 0.051))
+                            if d_ok in months_in_claim or d_ok[-2:] in months_in_claim:
+                                found = True  # la frase nomina anche il mese giusto (es. «a dicembre 1994»)
+                                continue
                             problems.append(f"{fmt_num(v)} è il valore di {d_ok}, non di {month} (in {month}: {fmt_num(x)})")
                             found = True
                     if any(abs(x - v) <= max(abs(x) * 0.006, 0.051) for _, x in vals if x is not None):
@@ -898,6 +917,7 @@ class Runner:
         if stage_claims:  # l'analisi per tappe resta intera; la sintesi aggiunge la lettura d'insieme
             texts = {c["text"][:150] for c in stage_claims}
             claims[:] = stage_claims + [c for c in claims if c["text"][:150] not in texts and not c.get("stage")]
+        verified = self.verify(claims, evidence)
         try:
             restored = self._restore_uncovered(claims, evidence, analyses or {})
             linked = link_article_sources(claims, evidence)
@@ -911,6 +931,8 @@ class Runner:
             self.step("reviewer", status="failed", executor="local", summary="Controlli finali non riusciti.", error=str(exc))
             return
         notes = []
+        if verified:
+            notes.append(f"Verificatore: {verified} affermazioni non sostenute esattamente dalle fonti spostate tra quelle da verificare.")
         if restored:
             notes.append(f"{restored} affermazioni degli agenti reintegrate perché la sintesi non citava alcuni documenti raccolti.")
         if twins:
@@ -929,6 +951,53 @@ class Runner:
         if notes:
             result["review"] = notes
             self.step("reviewer", status="executed", executor="local", summary=" ".join(notes), output={"notes": notes})
+
+    VERIFY_MAX = 20
+    VERIFY_BATCH = 10
+
+    def verify(self, claims: list[dict], evidence: list[dict]) -> int:
+        """Verificatore AI: ogni fatto con cifre o date confrontato con il testo delle evidenze che cita (data giusta per
+        l'evento giusto, grandezza giusta per la cifra). Non sostenuto → «da verificare» con il motivo. Corregge anche
+        l'italiano, ma solo se cifre e date restano identiche. Se l'AI non risponde, la ricerca continua senza."""
+        if not self.client:
+            return 0
+        ev = {e["id"]: e for e in evidence}
+        todo = [c for c in claims if c.get("type") in ("documented_fact", "estimate", "interpretation")
+                and _SPECIFIC.search(c.get("text", "")) and any(i in ev for i in c.get("evidence", []))][:self.VERIFY_MAX]
+        flagged = 0
+        for b in range(0, len(todo), self.VERIFY_BATCH):
+            batch = todo[b:b + self.VERIFY_BATCH]
+            t0 = time.perf_counter()
+
+            def prompt(k: float, batch=batch) -> str:
+                parts = []
+                for n, c in enumerate(batch, start=1):
+                    srcs = "\n".join(wrap_untrusted(i, ev[i]["label"], ev[i]["text"][:int(700 * k)]) for i in c.get("evidence", [])[:3] if i in ev)
+                    parts.append(f"{n}. {c['text']}\n{srcs}")
+                return "Affermazioni da verificare:\n\n" + "\n\n".join(parts)
+            try:
+                data, res = self.ai("verifier", prompt, max_tokens=3000)
+            except Exception as exc:  # noqa: BLE001 - limiti o errori del fornitore: la verifica si salta, la ricerca no
+                self.step("verifier", status="failed", executor="ai", summary="Verifica AI non riuscita: restano i controlli automatici.",
+                          error=str(exc)[:500], t0=t0)
+                continue
+            n_bad = 0
+            for chk in data.get("checks") or []:
+                try:
+                    c = batch[int(chk.get("n")) - 1]
+                except (TypeError, ValueError, IndexError):
+                    continue
+                fixed = str(chk.get("fixed_text") or "").strip()
+                if fixed and sorted(re.findall(r"\d+", fixed)) == sorted(re.findall(r"\d+", c["text"])) and 0.6 <= len(fixed) / max(1, len(c["text"])) <= 1.5:
+                    c["text"] = fixed
+                if chk.get("verdict") in ("partial", "unsupported"):
+                    c["type"] = "to_verify"
+                    c["note"] = (f"Verificatore: {str(chk.get('reason', ''))[:400]} " + str(c.get("note", ""))).strip()
+                    n_bad += 1
+            flagged += n_bad
+            self.step("verifier", status="executed", executor="ai", summary=f"{len(batch)} affermazioni verificate, {n_bad} non sostenute esattamente",
+                      output={"checked": len(batch), "flagged": n_bad}, res=res)
+        return flagged
 
     def _restore_uncovered(self, claims: list[dict], evidence: list[dict], analyses: dict) -> int:
         """Documenti tra le evidenze che la sintesi non cita: si riportano le affermazioni degli agenti che li usano."""
@@ -964,8 +1033,9 @@ class Runner:
                 continue
             hit = None
             for did, title in titles.items():  # il documento nominato dal «dato mancante» è nel progetto?
-                tt = set(terms(title))
-                if len(ct & tt) >= 2 and len(ct & tt) / max(1, len(tt)) >= 0.5:
+                # Solo parole del titolo (niente numeri: «93», «1» rimandavano a documenti sbagliati) e quasi tutte presenti.
+                tt = {w for w in terms(title) if not w.isdigit() and len(w) > 2}
+                if len(ct & tt) >= 2 and len(ct & tt) / max(1, len(tt)) >= 0.6:
                     hit = (did, title, "")
                     break
             if hit is None:
