@@ -98,12 +98,12 @@ def window_sample(vals: list, window: tuple[int, int]) -> list:
     return [v for v in vals if v in core or tuple(v) in keep]
 
 
-def largest_move(vals: list) -> str:
+def largest_move(vals: list, max_span: int = 6) -> str:
     """Il movimento più ampio (salita o discesa) negli anni della domanda: è di solito l'episodio chiesto (es. la
     svalutazione di settembre–dicembre 1992), che la variazione sull'intera finestra diluisce."""
     best = None
     for i in range(len(vals)):
-        for j in range(i + 1, len(vals)):
+        for j in range(i + 1, min(len(vals), i + 1 + max_span) if len(vals[i][0]) >= 7 else len(vals)):
             a, b = vals[i][1], vals[j][1]
             if a:
                 ch = (b - a) / abs(a)
@@ -112,7 +112,8 @@ def largest_move(vals: list) -> str:
     if best is None or abs(best[0]) < 0.02:
         return ""
     ch, i, j = best
-    return (f"MOVIMENTO PIÙ AMPIO negli anni della domanda (calcoli di NEXUS): da {fmt_num(vals[i][1])} ({vals[i][0]}) "
+    span = " in al massimo 6 mesi" if len(vals[i][0]) >= 7 else ""
+    return (f"MOVIMENTO PIÙ AMPIO{span} negli anni della domanda (calcoli di NEXUS): da {fmt_num(vals[i][1])} ({vals[i][0]}) "
             f"a {fmt_num(vals[j][1])} ({vals[j][0]}), {ch * 100:+.1f}%")
 
 
@@ -171,7 +172,7 @@ _MONTH_IT = {"gen": 1, "feb": 2, "mar": 3, "apr": 4, "mag": 5, "giu": 6, "lug": 
              "jan": 1, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "dec": 12}
 _CURR = {"dollar": "dollaro", "marc": "marco", "mark": "marco", "dm": "marco", "sterlin": "sterlina", "pound": "sterlina",
          "franc": "franco", "ecu": "ecu", "yen": "yen", "peset": "peseta", "fiorin": "fiorino", "guilder": "fiorino"}
-_FIG = re.compile(r"(?<![\w.,/-])(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?![\w/-])")  # niente pezzi di date
+_FIG = re.compile(r"(?<![\w.,/-])(\d{1,3}(?:(?:[.,]|\s(?=\d{3}\b))\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?![\w/-])")  # niente pezzi di date
 _MON = re.compile(r"\b(gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic|jan|may|jun|jul|aug|sep|oct|dec)[a-z]*\.?[\s-]*(1[6-9]\d\d|20\d\d)\b"
                   r"|\b(1[6-9]\d\d|20\d\d)-(0[1-9]|1[0-2])\b", re.I)
 
@@ -179,7 +180,7 @@ _MON = re.compile(r"\b(gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic|jan|may|j
 def _num(tok: str) -> float | None:
     from ..services.doc_tables import parse_number
 
-    return parse_number(tok)
+    return parse_number(re.sub(r"\s", "", tok))
 
 
 def _figures(text: str) -> list[tuple[float, int]]:
@@ -197,13 +198,29 @@ def _currencies(text: str) -> set[str]:
     return {name for k, name in _CURR.items() if re.search(rf"\b{k}", low)}
 
 
+_BARE_MON = re.compile(r"\b(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre|"
+                       r"january|february|march|april|may|june|july|august|september|october|november|december)\b", re.I)
+_APPROX = re.compile(r"(?:circa|quasi|oltre|più di|meno di|intorno a|about|around|over|nearly|almost)\s*$", re.I)
+
+
 def _month_near(text: str, pos: int, span: int = 45) -> str | None:
+    """Mese vicino alla cifra: «AAAA-MM», oppure «MM» se il testo nomina solo il mese (es. «a novembre»)."""
+    best = None
     for m in _MON.finditer(text or ""):
-        if abs(m.start() - pos) <= span or abs(m.end() - pos) <= span:
-            if m.group(1):
-                return f"{m.group(2)}-{_MONTH_IT[m.group(1)[:3].lower()]:02d}"
-            return f"{m.group(3)}-{m.group(4)}"
-    return None
+        d = min(abs(m.start() - pos), abs(m.end() - pos))
+        if d <= span and (best is None or d < best[0]):
+            best = (d, f"{m.group(2)}-{_MONTH_IT[m.group(1)[:3].lower()]:02d}" if m.group(1) else f"{m.group(3)}-{m.group(4)}")
+    if best:
+        return best[1]
+    for m in _BARE_MON.finditer(text or ""):
+        d = min(abs(m.start() - pos), abs(m.end() - pos))
+        if d <= span and (best is None or d < best[0]):
+            best = (d, f"{_MONTH_IT[m.group(1)[:3].lower()]:02d}")
+    return best[1] if best else None
+
+
+def _same_month(a: str, b: str) -> bool:
+    return a[-2:] == b[-2:] and (len(a) == 2 or len(b) == 2 or a[:4] == b[:4])
 
 
 def check_figures(claims: list[dict], evidence: list[dict]) -> int:
@@ -228,7 +245,7 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                 if e["kind"] == "series":
                     vals = ((e.get("stats") or {}).get("window") or {}).get("values") or []
                     by_month = {d[:7]: x for d, x in vals if x is not None}
-                    if month and month in by_month:
+                    if month and len(month) == 7 and month in by_month:
                         x = by_month[month]
                         if abs(x - v) <= max(abs(x) * 0.006, 0.051):
                             found = True
@@ -252,10 +269,10 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                     if cc and ce and not cc & ce:
                         problems.append(f"{fmt_num(v)}: la fonte parla di {', '.join(sorted(ce))}, non di {', '.join(sorted(cc))}")
                     em = _month_near(et, epos, 80)
-                    if month and em and em != month and em[:4] == month[:4]:
+                    if month and em and not _same_month(month, em):
                         problems.append(f"{fmt_num(v)}: nella fonte il valore è riferito a {em}, non a {month}")
                     break
-            if not found and month:
+            if not found and month and len(month) == 7 and not _APPROX.search(text[:pos]):
                 problems.append(f"{fmt_num(v)} ({month}) non si trova nelle evidenze citate")
         if problems:
             c["type"] = "to_verify"
@@ -268,19 +285,40 @@ _NEG = {"non", "nessun", "nessuna", "manca", "mancano", "mancante", "mancanti", 
         "disponibile", "disponibili", "documenti", "evidenze", "dati", "dato", "fonti", "risulta", "risultano", "indicato", "indicati"}
 
 
-def drop_contradicted_missing(claims: list[dict]) -> int:
-    """Un «dato mancante» che un'altra affermazione documenta (stessi termini) contraddice il rapporto: va tolto."""
-    facts = [set(terms(c.get("text", ""))) for c in claims if c.get("type") in ("documented_fact", "estimate", "to_verify")]
+_OFF_TOPIC = re.compile(r"nessun (?:documento|passaggio)|non riguard|non tratt|non (?:si )?occup|non contien|non è pertinente|"
+                        r"esula|fuori (?:dal|tema)", re.I)
+
+
+def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = None) -> int:
+    """Toglie i «dati mancanti» che il rapporto stesso smentisce: un'altra affermazione o una serie raccolta li documenta,
+    oppure la tappa dice solo che un documento non riguarda la domanda (non è un dato che manca)."""
+    facts = [set(terms(c.get("text", ""))) for c in claims if c.get("type") in ("documented_fact", "estimate", "to_verify", "interpretation")]
+    union = set().union(*facts) if facts else set()
+    series = [set(terms(e.get("label", ""))) - {"serie"} for e in (evidence or []) if e.get("kind") == "series"]
     out, removed = [], 0
     for c in claims:
         if c.get("type") == "missing":
-            ct = set(terms(c.get("text", ""))) - _NEG
-            if len(ct) >= 2 and any(len(ct & f) >= max(2, int(len(ct) * 0.6 + 0.5)) for f in facts):
+            text = c.get("text", "")
+            ct = set(terms(text)) - _NEG
+            covered = len(ct & union) / len(ct) if ct else 0.0
+            if (_OFF_TOPIC.search(text) and c.get("stage")) or (len(ct) >= 2 and (
+                    any(len(ct & f) >= max(2, int(len(ct) * 0.5 + 0.5)) for f in facts)
+                    or (covered >= 0.7 and len(ct & union) >= 3)
+                    or any(len(st) >= 2 and len(ct & st) >= max(2, len(st) - 1) for st in series))):
                 removed += 1
                 continue
         out.append(c)
     claims[:] = out
     return removed
+
+
+def fix_italian(claims: list[dict]) -> None:
+    """Preposizioni articolate davanti a vocale: «nel ottobre» → «nell'ottobre»."""
+    for c in claims:
+        c["text"] = re.sub(r"\b([Nn]el|[Dd]el|[Aa]l|[Dd]al|[Ss]ul) (?=[aeiouAEIOU])",
+                           lambda m: {"nel": "nell'", "del": "dell'", "al": "all'", "dal": "dall'", "sul": "sull'"}[m.group(1).lower()]
+                           .capitalize() if m.group(1)[0].isupper() else
+                           {"nel": "nell'", "del": "dell'", "al": "all'", "dal": "dall'", "sul": "sull'"}[m.group(1).lower()], c.get("text", ""))
 
 
 def evidence_kind(evidence: list[dict], eid: str) -> str:
@@ -351,13 +389,13 @@ class Runner:
         """`user_prompt` può essere una funzione della scala (1, 0.5, 0.25): se il fornitore risponde 413 (testo troppo
         lungo per il piano gratuito) la richiesta si ripete con le evidenze abbreviate, invece di far fallire l'agente."""
         build = user_prompt if callable(user_prompt) else (lambda _k: user_prompt)
-        for k in (1.0, 0.5, 0.25):
+        for k in (1.0, 0.5, 0.25, 0.125):
             user_prompt = build(k)
             try:
                 res = self.client.complete(prompts.ROLES[role], user_prompt, max_tokens)  # type: ignore[union-attr]
                 break
             except llm.ProviderError as exc:
-                if "HTTP 413" in str(exc) and k > 0.25 and build(k / 2) != user_prompt:
+                if "HTTP 413" in str(exc) and k > 0.125 and build(k / 2) != user_prompt:
                     continue
                 self._ai_error(role, exc)
         try:
@@ -738,7 +776,7 @@ class Runner:
         if self.client and any(analyses.values()):
             try:
                 claims_all = json.dumps({k: v for k, v in analyses.items()}, ensure_ascii=False)
-                data, res = self.ai("skeptic", lambda k: f"Domanda: {self.run.question}\n\nAffermazioni degli agenti (JSON):\n{claims_all[:int(20000 * k)]}\n\n"
+                data, res = self.ai("skeptic", lambda k: f"Domanda: {self.run.question}\n\nAffermazioni degli agenti (JSON):\n{claims_all[:int(10000 * k)]}\n\n"
                                                          f"Controlli automatici già rilevati: {checks}\n\nEvidenze (abbreviate):\n"
                                                          f"{self.evidence_block(evidence, chars=int(COMPACT_CHARS * k), series_values=k == 1)}")
                 claims, issues = guard.validate_claims(data.get("claims"), {e["id"]: e for e in evidence})
@@ -786,7 +824,7 @@ class Runner:
             try:
                 payload = json.dumps({"analisi": analyses, "controanalisi": skeptic_claims, "controlli": checks}, ensure_ascii=False)
                 ents = json.dumps(entities, ensure_ascii=False)
-                data, res = self.ai("synthesizer", lambda k: f"Domanda: {self.run.question}\n\nRisultati (JSON):\n{payload[:int(30000 * k)]}\n\n"
+                data, res = self.ai("synthesizer", lambda k: f"Domanda: {self.run.question}\n\nRisultati (JSON):\n{payload[:int(14000 * k)]}\n\n"
                                                              f"Entità del Knowledge Graph: {ents[:int(6000 * k)]}\n\n"
                                                              f"Evidenze (abbreviate):\n{self.evidence_block(evidence, chars=int(COMPACT_CHARS * k), series_values=k == 1)}",
                                     max_tokens=8000)
@@ -826,7 +864,8 @@ class Runner:
             twins = dedupe_claims(claims)
             secondary = prefer_primary(claims, evidence)
             wrong_figs = check_figures(claims, evidence)
-            contradicted = drop_contradicted_missing(claims)
+            contradicted = drop_contradicted_missing(claims, evidence)
+            fix_italian(claims)
         except Exception as exc:  # noqa: BLE001 - i controlli finali non devono far fallire la ricerca
             self.step("reviewer", status="failed", executor="local", summary="Controlli finali non riusciti.", error=str(exc))
             return
