@@ -121,7 +121,7 @@ def _populate(app, a, ua) -> dict:
 
 
 FIXED = {"module_id": "history", "lesson_id": "x", "plan_id": "premium", "connector_id": "fred", "provider": "fred", "fmt": "pdf",
-         "action": "pause", "item_type": "document"}
+         "action": "pause", "item_type": "document", "index": "0"}
 # Rotte che agiscono solo sui dati di chi chiama (o su cataloghi pubblici): un 2xx è lecito, purché non mostri dati altrui.
 NEUTRAL = {"/api/modules/{module_id}", "/api/lessons/{lesson_id}", "/api/lessons/{lesson_id}/start", "/api/billing/checkout/{plan_id}",
            "/api/connectors/{connector_id}/check", "/api/credentials/{provider}", "/api/projects/linked/{item_type}/{item_id}"}
@@ -175,6 +175,7 @@ BODIES = {
     "/api/reports/{report_id}": {"title": "rubato"},
     "/api/projects/{project_id}": {"title": "rubato"},
     "/api/documents/{document_id}": {"title": "rubato"},
+    "/api/documents/{document_id}/tables/{index}/series": {"column": 0, "name": "rubata"},
     "/api/finance/series/{series_id}": {"name": "rubata"},
 }
 QUERY = {"/api/projects/{project_id}/items": "item_type=document", "/api/finance/alerts/{alert_id}": "active=false",

@@ -8,7 +8,7 @@ import { Link, useParams } from 'react-router-dom';
 import { Download, FileUp, Library, Trash2 } from 'lucide-react';
 import { DownloadButton } from '../components/ui/DownloadButton';
 import { api, ApiError } from '../api/client';
-import type { DocumentInfo, DocumentProposals } from '../api/types';
+import type { DocumentInfo, DocumentProposals, DocumentTable } from '../api/types';
 import { InjectionWarning } from '../components/research';
 import { Badge, DemoBadge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
@@ -331,6 +331,45 @@ function ProposalsCard({ doc }: { doc: DocumentInfo }) {
   );
 }
 
+function TablesCard({ doc }: { doc: DocumentInfo }) {
+  const [tables, setTables] = useState<DocumentTable[]>();
+  const [msg, setMsg] = useState<Record<number, string>>({});
+  const [sel, setSel] = useState<Record<number, { column: number; name: string; unit: string }>>({});
+  const [err, setErr] = useState<Error>();
+  return (
+    <Card title="Tabelle di dati nel documento" className="mb-4">
+      <p className="mb-2 text-sm text-steel-500">NEXUS cerca righe «data + numeri» (es. «1992-09 806,9»). Una colonna diventa una serie che cita documento e pagina. Confronta i valori con l'originale.</p>
+      {!tables && <Button onClick={async () => { try { setTables(await api.documentTables(doc.id)); } catch (e) { setErr(e as Error); } }}>Cerca tabelle</Button>}
+      {err && <ErrorBox error={err} />}
+      {tables && tables.length === 0 && <EmptyState>Nessuna tabella con date e numeri trovata nel testo.</EmptyState>}
+      {tables?.map((t) => {
+        const v = sel[t.index] ?? { column: 0, name: '', unit: '' };
+        const set = (x: Partial<typeof v>) => setSel({ ...sel, [t.index]: { ...v, ...x } });
+        return (
+          <div key={t.index} className="mb-3 border-t border-steel-200 pt-2 text-sm">
+            <p className="font-medium">{t.page ? `p. ${t.page}` : t.locator || `Tabella ${t.index + 1}`}: {t.rows.length} righe, {t.first} → {t.last}, {t.columns} colonne</p>
+            <p className="text-xs text-steel-500">{t.rows.slice(0, 4).map(([d, vals]) => `${d}: ${vals.join(' · ')}`).join(' | ')}{t.rows.length > 4 ? ' …' : ''}</p>
+            <div className="mt-1 flex flex-wrap items-end gap-2">
+              <Field label="Colonna"><Select value={v.column} onChange={(e) => set({ column: Number(e.target.value) })}>
+                {Array.from({ length: t.columns }, (_, i) => <option key={i} value={i}>{i + 1} (es. {t.rows[0][1][i]})</option>)}
+              </Select></Field>
+              <Field label="Nome della serie"><Input value={v.name} onChange={(e) => set({ name: e.target.value })} /></Field>
+              <Field label="Unità"><Input value={v.unit} onChange={(e) => set({ unit: e.target.value })} /></Field>
+              <Button disabled={!v.name.trim()} onClick={async () => {
+                try {
+                  const s = await api.tableToSeries(doc.id, t.index, { ...v, category: 'other' });
+                  setMsg({ ...msg, [t.index]: `Serie «${s.name}» creata. ${s.import_warnings.join(' ')}` });
+                } catch (e) { setMsg({ ...msg, [t.index]: errorText(e) }); }
+              }}>Crea serie</Button>
+            </div>
+            {msg[t.index] && <p className="mt-1 text-xs">{msg[t.index]}</p>}
+          </div>
+        );
+      })}
+    </Card>
+  );
+}
+
 export function DocumentDetailPage() {
   const id = Number(useParams().documentId);
   const doc = useAsync(() => api.document(id), [id]);
@@ -369,6 +408,7 @@ export function DocumentDetailPage() {
         {saveError && <div className="mt-2"><ErrorBox error={saveError} /></div>}
       </Card>
       {!d.library && <ProposalsCard doc={d} />}
+      {!d.library && <TablesCard doc={d} />}
       <Card title="Testo estratto">
         {chunks.loading && <Loading />}
         {chunks.error && <ErrorBox error={chunks.error} />}

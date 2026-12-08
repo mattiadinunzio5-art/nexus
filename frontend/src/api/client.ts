@@ -1,6 +1,7 @@
 import { lang } from '../i18n';
 import type {
   CausalChainResult,
+  DocumentTable,
   LibrarySummary,
   LicenseRegistry,
   DiscoveryAnalysis,
@@ -296,6 +297,9 @@ export const api = {
   researchSearch: (q: string, mode = 'hybrid', limit = 10) =>
     request<RetrievalResult>(`/research/search${qs({ q, mode, limit })}`),
   reviewSection: (reportId: number, sectionId: number) => request<SectionReview>(`/reports/${reportId}/sections/${sectionId}/review`, { method: 'POST' }),
+  documentTables: (id: number) => request<DocumentTable[]>(`/documents/${id}/tables`),
+  tableToSeries: (id: number, index: number, data: { column: number; name: string; unit: string; category: string }) =>
+    request<{ id: number; name: string; import_warnings: string[] }>(`/documents/${id}/tables/${index}/series`, json('POST', data)),
   extractFromDocument: (id: number, apply = false) => request<DocumentProposals>(`/documents/${id}/extract${apply ? '?apply=true' : ''}`, { method: 'POST' }),
   ask: (question: string, document_ids?: number[], use_ai = false, project_id?: number) =>
     request<AskResult>('/research/ask', json('POST', { question, document_ids, use_ai, project_id })),

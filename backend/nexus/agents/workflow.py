@@ -82,6 +82,22 @@ def question_window(text: str) -> tuple[int, int] | None:
     return (min(ys) - 1, max(ys) + 1) if ys else None
 
 
+def window_sample(vals: list, window: tuple[int, int]) -> list:
+    """Al massimo WINDOW_VALUES valori: gli anni centrali della finestra (quelli della domanda) restano completi,
+    i bordi (± 1 anno) si campionano. Prima si saltava un mese su due anche nell'anno chiesto."""
+    if len(vals) <= WINDOW_VALUES:
+        return vals
+    core = [v for v in vals if window[0] < int(v[0][:4]) < window[1]] or vals
+    if len(core) > WINDOW_VALUES:
+        step = -(-len(core) // WINDOW_VALUES)
+        return core[::step] + ([core[-1]] if (len(core) - 1) % step else [])
+    rest = [v for v in vals if v not in core]
+    room = WINDOW_VALUES - len(core)
+    step = max(1, -(-len(rest) // room)) if room else 0
+    keep = set(map(tuple, rest[::step])) if step else set()
+    return [v for v in vals if v in core or tuple(v) in keep]
+
+
 def fmt_num(x) -> str:
     """Cifre ragionevoli: 4 cifre significative, senza zeri inutili (niente «5,1833%»)."""
     try:
@@ -174,6 +190,7 @@ class Runner:
     def __init__(self, db: Session, run: ResearchRun, user: User, settings: Settings, client: llm.LLMClient | None):
         self.db, self.run, self.user, self.settings, self.client = db, run, user, settings, client
         self.ordinal = 0
+        self.stage_steps = 0
 
     # --- registrazione dei passi ---------------------------------------------------------
 
@@ -182,7 +199,9 @@ class Runner:
         from ..models import AgentStep
 
         self.ordinal += 1
-        if self.ordinal > self.settings.max_agent_steps:
+        if agent == "historian" and (output or {}).get("stage"):
+            self.stage_steps += 1  # le tappe sono già limitate da MAX_STAGES: non consumano il limite dei passi
+        if self.ordinal - self.stage_steps > self.settings.max_agent_steps:
             raise StepLimitExceeded(f"Superato il limite di {self.settings.max_agent_steps} passi automatici.")
         self.run.steps.append(AgentStep(
             ordinal=self.ordinal, agent=agent, status=status, executor=executor, summary=summary[:2000], output=output or {},
@@ -194,21 +213,33 @@ class Runner:
         self.run.heartbeat_at = utcnow()  # il worker è vivo: la ricerca non va considerata interrotta
         self.db.commit()
 
-    def ai(self, role: str, user_prompt: str, max_tokens: int = 4000) -> tuple[dict, llm.LLMResult]:
-        try:
-            res = self.client.complete(prompts.ROLES[role], user_prompt, max_tokens)  # type: ignore[union-attr]
-        except llm.ProviderError as exc:
-            if exc.retry_after is not None and role != "planner":
-                # Limite di richieste del fornitore (piani gratuiti): la ricerca va in pausa e riprende da qui, invece di
-                # registrare l'agente come fallito. Le fasi già completate restano nel checkpoint.
-                raise RateLimited(str(exc), exc.retry_after) from exc
-            raise
+    def ai(self, role: str, user_prompt, max_tokens: int = 4000) -> tuple[dict, llm.LLMResult]:
+        """`user_prompt` può essere una funzione della scala (1, 0.5, 0.25): se il fornitore risponde 413 (testo troppo
+        lungo per il piano gratuito) la richiesta si ripete con le evidenze abbreviate, invece di far fallire l'agente."""
+        build = user_prompt if callable(user_prompt) else (lambda _k: user_prompt)
+        for k in (1.0, 0.5, 0.25):
+            user_prompt = build(k)
+            try:
+                res = self.client.complete(prompts.ROLES[role], user_prompt, max_tokens)  # type: ignore[union-attr]
+                break
+            except llm.ProviderError as exc:
+                if "HTTP 413" in str(exc) and k > 0.25 and build(k / 2) != user_prompt:
+                    continue
+                self._ai_error(role, exc)
         try:
             return guard.parse_json(res.text), res
         except guard.ParseError:
             res = self.client.complete(prompts.ROLES[role], user_prompt + "\n\nRispondi SOLO con un oggetto JSON completo e valido.",
                                        max_tokens)  # type: ignore[union-attr]
             return guard.parse_json(res.text), res
+
+    @staticmethod
+    def _ai_error(role: str, exc: "llm.ProviderError"):
+        if exc.retry_after is not None and role != "planner":
+            # Limite di richieste del fornitore (piani gratuiti): la ricerca va in pausa e riprende da qui, invece di
+            # registrare l'agente come fallito. Le fasi già completate restano nel checkpoint.
+            raise RateLimited(str(exc), exc.retry_after) from exc
+        raise exc
 
     # --- fasi --------------------------------------------------------------------
 
@@ -322,9 +353,16 @@ class Runner:
                 return topical and (not countries or any(c in name for c in countries))
 
             chosen = [s for s in candidates if relevant(s)][:4]
-        window = question_window(" ".join([self.run.question, *plan.get("sub_questions", [])]))
+        # La finestra viene dalla domanda; le sotto-domande dell'AI solo se la domanda non nomina anni (altrimenti la allargano
+        # e i valori mensili vanno campionati).
+        window = question_window(self.run.question) or question_window(" ".join(plan.get("sub_questions", [])))
         for s in chosen:
             evidence.append(self._series_evidence(s, window))
+        # Fonti primarie prima delle secondarie (ordine stabile): E1, E2… sono le prime che gli agenti leggono e citano.
+        rank = {"primary": 0, "": 1, "secondary": 2}
+        passages = sorted((e for e in evidence if e["kind"] == "passage"), key=lambda e: rank.get(e.get("source_class", ""), 1))
+        it = iter(passages)
+        evidence = [next(it) if e["kind"] == "passage" else e for e in evidence]
         for i, ev in enumerate(evidence, start=1):
             ev["id"] = f"E{i}"
         counts = Counter(e["kind"] for e in evidence)
@@ -391,8 +429,12 @@ class Runner:
                 vals = [(o.date, o.value) for o in s.observations
                         if o.value is not None and o.date[:4].lstrip("-").isdigit() and window[0] <= int(o.date[:4]) <= window[1]]
                 if vals:
-                    step = max(1, -(-len(vals) // WINDOW_VALUES))
-                    shown = vals[::step] + ([vals[-1]] if (len(vals) - 1) % step else [])
+                    shown = window_sample(vals, window)
+                    (d0, v0), (d1, v1) = vals[0], vals[-1]
+                    lo, hi = min(vals, key=lambda x: x[1]), max(vals, key=lambda x: x[1])
+                    pct = f" ({(v1 - v0) / abs(v0) * 100:+.1f}%)" if v0 else ""
+                    parts.insert(1, f"NELLA FINESTRA {window[0]}–{window[1]} (calcoli di NEXUS): da {fmt_num(v0)} ({d0}) a {fmt_num(v1)} ({d1}){pct}; "
+                                    f"minimo {fmt_num(lo[1])} ({lo[0]}), massimo {fmt_num(hi[1])} ({hi[0]})")
                     cut = 7 if s.frequency in ("M", "W", "D", "Q") else 4
                     parts.insert(1, f"VALORI {window[0]}–{window[1]} (finestra della domanda): "
                                     + ", ".join(f"{d[:cut]}: {fmt_num(v)}" for d, v in shown))
@@ -403,14 +445,17 @@ class Runner:
                 "source": s.source_label + (f" (aggiornamento fonte {s.source_last_updated})" if s.source_last_updated else ""),
                 "stats": stats, "missing": s.missing_count, "injection_flag": False}
 
-    def evidence_block(self, evidence: list[dict], kinds: set[str] | None = None, chars: int | None = None) -> str:
+    def evidence_block(self, evidence: list[dict], kinds: set[str] | None = None, chars: int | None = None,
+                       series_values: bool = True) -> str:
         def head(e: dict) -> str:
             cls = CLASS_IT.get(e.get("source_class", ""))
             return f"{e['label']} — {e['source']}" + (f" [{cls}]" if cls else "")
 
         if chars:  # la parte della serie con i valori della finestra non va tagliata
             def body(e: dict) -> str:
-                return e["text"] if e["kind"] == "series" else e["text"][:chars]
+                if e["kind"] != "series":
+                    return e["text"][:chars]
+                return e["text"] if series_values else "; ".join(p for p in e["text"].split("; ") if not p.startswith("VALORI "))
         else:
             def body(e: dict) -> str:
                 return e["text"]
@@ -451,7 +496,8 @@ class Runner:
             if st["year"]:
                 sub += [e for e in evidence if e["kind"] == "event" and str(st["year"]) in e["text"][:80]][:3]
             try:
-                data, res = self.ai("stage", f"Domanda: {q}\n\nTappa: {st['label']}\n\nEvidenze della tappa:\n{self.evidence_block(sub)}")
+                data, res = self.ai("stage", lambda k, sub=sub, st=st: f"Domanda: {q}\n\nTappa: {st['label']}\n\nEvidenze della tappa:\n"
+                                                                    f"{self.evidence_block(sub, chars=None if k == 1 else int(PASSAGE_CHARS * k))}")
                 cl, issues = guard.validate_claims(data.get("claims"), {e["id"]: e for e in sub})
                 for c in cl:
                     c["stage"] = st["label"]
@@ -459,7 +505,7 @@ class Runner:
                 self.step("historian", status="executed", executor="ai", summary=f"Tappa «{st['label']}»: {len(cl)} affermazioni",
                           output={"stage": st["label"], "claims": cl}, issues=issues, res=res)
             except (llm.ProviderError, guard.ParseError) as exc:
-                self.step("historian", status="failed", executor="ai", summary=f"Tappa «{st['label']}» non analizzata.", error=str(exc), t0=t0)
+                self.step("historian", status="failed", executor="ai", summary=f"Tappa «{st['label']}» non analizzata.", output={"stage": st["label"]}, error=str(exc), t0=t0)
             save(claims)
         return claims
 
@@ -488,7 +534,8 @@ class Runner:
                     results[role] = []
                     continue
                 try:
-                    data, res = self.ai(role, f"Domanda: {q}\n\nEvidenze:\n{self.evidence_block(relevant, chars=800 if role == 'economist' else None)}")
+                    base = 800 if role == "economist" else PASSAGE_CHARS
+                    data, res = self.ai(role, lambda k, rel=relevant, b=base: f"Domanda: {q}\n\nEvidenze:\n{self.evidence_block(rel, chars=int(b * k), series_values=k == 1)}")
                     claims, issues = guard.validate_claims(data.get("claims"), {e["id"]: e for e in relevant})
                     results[role] = claims
                     self.step(role, status="executed", executor="ai", summary=str(data.get("notes", ""))[:1000] or f"{len(claims)} affermazioni",
@@ -553,9 +600,10 @@ class Runner:
         checks = self._rule_checks(evidence, analyses)
         if self.client and any(analyses.values()):
             try:
-                claims_txt = json.dumps({k: v for k, v in analyses.items()}, ensure_ascii=False)[:20000]
-                data, res = self.ai("skeptic", f"Domanda: {self.run.question}\n\nAffermazioni degli agenti (JSON):\n{claims_txt}\n\n"
-                                                f"Controlli automatici già rilevati: {checks}\n\nEvidenze (abbreviate):\n{self.evidence_block(evidence, chars=COMPACT_CHARS)}")
+                claims_all = json.dumps({k: v for k, v in analyses.items()}, ensure_ascii=False)
+                data, res = self.ai("skeptic", lambda k: f"Domanda: {self.run.question}\n\nAffermazioni degli agenti (JSON):\n{claims_all[:int(20000 * k)]}\n\n"
+                                                         f"Controlli automatici già rilevati: {checks}\n\nEvidenze (abbreviate):\n"
+                                                         f"{self.evidence_block(evidence, chars=int(COMPACT_CHARS * k), series_values=k == 1)}")
                 claims, issues = guard.validate_claims(data.get("claims"), {e["id"]: e for e in evidence})
                 self.step("skeptic", status="executed", executor="ai", summary=str(data.get("notes", ""))[:1000] or f"{len(claims)} obiezioni",
                           output={"claims": claims, "rule_checks": checks}, issues=issues, res=res)
@@ -599,10 +647,12 @@ class Runner:
         if self.client and (any(analyses.values()) or skeptic_claims):
             entities = [e.name for e in self.db.scalars(select(Entity).where(Entity.owner_id == self.user.id).limit(200))]
             try:
-                payload = json.dumps({"analisi": analyses, "controanalisi": skeptic_claims, "controlli": checks}, ensure_ascii=False)[:30000]
-                data, res = self.ai("synthesizer", f"Domanda: {self.run.question}\n\nRisultati (JSON):\n{payload}\n\n"
-                                                    f"Entità del Knowledge Graph: {json.dumps(entities, ensure_ascii=False)}\n\n"
-                                                    f"Evidenze (abbreviate):\n{self.evidence_block(evidence, chars=COMPACT_CHARS)}", max_tokens=8000)
+                payload = json.dumps({"analisi": analyses, "controanalisi": skeptic_claims, "controlli": checks}, ensure_ascii=False)
+                ents = json.dumps(entities, ensure_ascii=False)
+                data, res = self.ai("synthesizer", lambda k: f"Domanda: {self.run.question}\n\nRisultati (JSON):\n{payload[:int(30000 * k)]}\n\n"
+                                                             f"Entità del Knowledge Graph: {ents[:int(6000 * k)]}\n\n"
+                                                             f"Evidenze (abbreviate):\n{self.evidence_block(evidence, chars=int(COMPACT_CHARS * k), series_values=k == 1)}",
+                                    max_tokens=8000)
                 claims, issues = guard.validate_claims(data.get("claims"), ev_by_id)
                 proposals, p_issues = self._validate_proposals(data.get("proposed_relations"), ev_by_id)
                 result = {"abstract": str(data.get("notes", ""))[:4000], "claims": claims, "proposed_relations": proposals,

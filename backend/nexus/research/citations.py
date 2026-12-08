@@ -285,11 +285,11 @@ def registry_verdict(fields: dict) -> tuple[str, str]:
     mism = [f["label"] for f in fields.values() if f["status"] == "mismatch"]
     missing = [f["label"] for k, f in fields.items() if f["status"] == "missing_local"]
     if mism:
-        note = ("DOI trovato ma metadati discordanti: " + ", ".join(mism)
+        note = ("Riferimento trovato nel registro ma metadati discordanti: " + ", ".join(mism)
                 + ". Correggi la scheda (o il DOI) e ripeti la verifica.")
         return "registry_mismatch", note
     if any(fields.get(k, {}).get("status") == "missing_local" for k in ESSENTIAL):
-        return "registry_incomplete", ("DOI trovato e nessuna discordanza, ma alla scheda mancano: " + ", ".join(missing)
+        return "registry_incomplete", ("Riferimento trovato e nessuna discordanza, ma alla scheda mancano: " + ", ".join(missing)
                                        + ". Completa i campi per poterla considerare verificata.")
     ok = [f["label"] for f in fields.values() if f["status"] == "match"]
     note = "Riferimento corrispondente: " + ", ".join(ok) + " confermati dal registro."
@@ -333,3 +333,107 @@ VERIFICATION_LABEL = {
     "registry_incomplete": "DOI trovato, scheda incompleta",
     "not_found": "Identificativo non trovato nel registro",
 }
+
+
+# --- Fonti senza DOI né CELEX: ISBN (Open Library) e pagina originale (URL) ----------------------------------------
+
+
+def _public_host(host: str) -> bool:
+    """Solo indirizzi pubblici: niente rete interna del server (localhost, 10.x, 169.254.x…)."""
+    import ipaddress
+    import socket
+
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, UnicodeError):
+        return False
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            return False
+    return bool(infos)
+
+
+def isbn_lookup(isbn: str, timeout: float = 10.0, client: httpx.Client | None = None) -> RegistryResult:
+    """Titolo e anno del libro dal catalogo gratuito Open Library."""
+    code = re.sub(r"[^0-9Xx]", "", isbn or "")
+    if len(code) not in (10, 13):
+        return RegistryResult("not_found", f"ISBN «{isbn}» non valido: servono 10 o 13 cifre.", {})
+    own = client is None
+    client = client or httpx.Client(timeout=timeout, headers={"User-Agent": "NEXUS/0.1 (research platform)"}, follow_redirects=True)
+    url = f"https://openlibrary.org/isbn/{code}"
+    try:
+        r = client.get(url + ".json")
+    except httpx.HTTPError as exc:
+        return RegistryResult("unavailable", f"Open Library non raggiungibile ({type(exc).__name__}): riprova più tardi.", {})
+    finally:
+        if own:
+            client.close()
+    if r.status_code == 404:
+        return RegistryResult("not_found", f"Nessun libro con ISBN {code} in Open Library.", {"registry_url": url})
+    if r.status_code != 200:
+        return RegistryResult("unavailable", f"Open Library: risposta HTTP {r.status_code}.", {})
+    d = r.json()
+    ys = re.findall(r"\b(1[5-9]\d\d|20\d\d)\b", str(d.get("publish_date", "")))
+    title = " ".join(x for x in (d.get("title", ""), d.get("subtitle", "")) if x)
+    return RegistryResult("found", "Libro trovato in Open Library.", {
+        "registry": "Open Library (ISBN)", "registry_url": url, "title": title, "titles": [title, d.get("title", "")],
+        "year": int(ys[0]) if ys else None, "publisher": ", ".join(d.get("publishers") or [])})
+
+
+def page_lookup(url: str, timeout: float = 12.0, client: httpx.Client | None = None, max_bytes: int = 2_000_000) -> RegistryResult:
+    """Scarica la pagina indicata nella scheda e ne legge titolo e testo, per confrontarli con la scheda."""
+    from html import unescape
+    from urllib.parse import urljoin, urlparse
+
+    own = client is None
+    client = client or httpx.Client(timeout=timeout, headers={"User-Agent": "NEXUS/0.1 (research platform)"})
+    cur = url.strip()
+    try:
+        for _ in range(4):
+            u = urlparse(cur)
+            if u.scheme not in ("http", "https") or not u.hostname or not _public_host(u.hostname):
+                return RegistryResult("not_found", "L'URL della scheda non è un indirizzo pubblico raggiungibile.", {"registry_url": url})
+            r = client.get(cur, follow_redirects=False)
+            if r.is_redirect and r.headers.get("location"):
+                cur = urljoin(cur, r.headers["location"])
+                continue
+            break
+    except httpx.HTTPError as exc:
+        return RegistryResult("unavailable", f"Pagina non raggiungibile ({type(exc).__name__}): riprova più tardi.", {})
+    finally:
+        if own:
+            client.close()
+    if r.status_code in (404, 410):
+        return RegistryResult("not_found", f"La pagina indicata non esiste più (HTTP {r.status_code}).", {"registry_url": cur})
+    if r.status_code != 200:
+        return RegistryResult("unavailable", f"La pagina risponde HTTP {r.status_code}: controllala a mano.", {"registry_url": cur})
+    ctype = r.headers.get("content-type", "")
+    if "html" not in ctype and "text" not in ctype:
+        return RegistryResult("unavailable", "La pagina è un file (es. PDF), non una pagina web: controllala sull'originale.", {"registry_url": cur})
+    html = r.text[:max_bytes]
+    title = unescape(re.sub(r"\s+", " ", (re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S) or [None, ""])[1])).strip()
+    h1 = unescape(re.sub(r"<[^>]+>|\s+", " ", (re.search(r"<h1[^>]*>(.*?)</h1>", html, re.I | re.S) or [None, ""])[1])).strip()
+    text = unescape(re.sub(r"\s+", " ", re.sub(r"<script.*?</script>|<style.*?</style>|<[^>]+>", " ", html, flags=re.I | re.S)))
+    return RegistryResult("found", "Pagina raggiungibile.", {
+        "registry": "Pagina originale (URL)", "registry_url": cur, "title": title or h1, "titles": [t for t in (title, h1) if t],
+        "text": text[:20000]})
+
+
+def compare_page(src, meta: dict) -> dict:
+    """Titolo della scheda nella pagina (≥ 60% delle parole) e anno citato nella pagina."""
+    def words(t: str) -> set[str]:
+        return {w for w in _norm(t).split() if len(w) > 2 and not w.isdigit()}
+
+    loc = words(src.title or "")
+    hay = words(" ".join(meta.get("titles") or []) + " " + meta.get("text", ""))
+    share = len(loc & hay) / len(loc) if loc else 0.0
+    fields = {"title": {"status": "missing_local" if not loc else ("match" if share >= 0.6 else "mismatch"),
+                        "local": src.title, "registry": meta.get("title", ""), "label": "titolo"}}
+    if not src.year:
+        fields["year"] = {"status": "missing_local", "local": None, "registry": None, "label": "anno"}
+    else:
+        found = str(src.year) in meta.get("text", "") or str(src.year) in meta.get("title", "")
+        fields["year"] = {"status": "match" if found else "missing_registry", "local": src.year,
+                          "registry": src.year if found else None, "label": "anno"}
+    return fields

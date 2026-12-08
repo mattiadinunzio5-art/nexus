@@ -274,7 +274,52 @@ def explore(
         "components": nx.number_connected_components(simple) if len(simple) else 0,
         "by_provenance": {p: sum(1 for e in edges if e.provenance == p) for p in PROVENANCE_LABEL},
     }
+    if project_id is not None and focus is None and stats["components"] > 1:
+        stats["bridges"] = bridge_suggestions(db, user, project_id, simple, entities)
     return GraphOut(nodes=nodes, edges=edges, stats=stats)
+
+
+def bridge_suggestions(db: Session, user: User, project_id: int, simple, entities: dict, limit: int = 12) -> list[dict]:
+    """Collegamenti proposti tra parti scollegate del grafo di un progetto.
+
+    Un'entità di una parte minore e una della parte più grande nominate nello stesso passaggio di un documento del
+    progetto: il passaggio è la prova, la relazione si crea solo se l'utente la conferma (è «documentata» dal passaggio)."""
+    from ..models import DocumentChunk
+    from . import project_scope
+
+    comps = sorted(nx.connected_components(simple), key=len, reverse=True)
+    main = comps[0]
+    doc_ids = list(db.scalars(project_scope.item_ids(db, user, project_id, "document")))
+    if not doc_ids:
+        return []
+    main_names = {n: entities[n].name for n in main if len(entities[n].name) >= 3}
+    out: list[dict] = []
+    for comp in comps[1:21]:
+        for n in sorted(comp, key=lambda x: -simple.degree(x))[:2]:
+            name = entities[n].name
+            if len(name) < 3:
+                continue
+            rows = db.execute(select(DocumentChunk.id, DocumentChunk.text).where(
+                DocumentChunk.document_id.in_(doc_ids), DocumentChunk.text.ilike(f"%{name}%")).limit(20)).all()
+            best = None
+            for cid, text in rows:
+                low = text.lower()
+                i = low.find(name.lower())
+                for m, mname in main_names.items():
+                    j = low.find(mname.lower())
+                    if j < 0:
+                        continue
+                    dist = abs(i - j)
+                    if dist <= 400 and (best is None or dist < best[0]):
+                        a, b = max(0, min(i, j) - 60), min(len(text), max(i, j) + 60)
+                        best = (dist, m, cid, text[a:b].strip())
+            if best:
+                out.append({"source_entity_id": n, "source_name": name, "target_entity_id": best[1],
+                            "target_name": main_names[best[1]], "chunk_id": best[2], "quote": best[3][:300]})
+                break
+        if len(out) >= limit:
+            break
+    return out
 
 
 def path(db: Session, user: User, a: int, b: int, max_depth: int = 6, max_visited: int = 20000) -> PathOut:

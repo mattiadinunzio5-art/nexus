@@ -1,12 +1,22 @@
 from typing import Annotated, Literal
 
+from pydantic import BaseModel, Field
+
 from fastapi import APIRouter, File, Form, Query, UploadFile, status
 
 from ...services import documents as svc
 from ..deps import DB, AppSettings, CurrentUser
+from ..schemas_finance import SeriesCategory, SeriesDetailOut
 from ..schemas_research import ChunkOut, DocumentOut, DocumentUpdate, GutenbergImportIn
 
 router = APIRouter(prefix="/documents", tags=["documents"])
+
+
+class TableSeriesIn(BaseModel):
+    column: int = Field(ge=0, le=20)
+    name: str = Field(min_length=1, max_length=200)
+    unit: str = Field(default="", max_length=100)
+    category: SeriesCategory = "other"
 
 
 @router.get("", response_model=list[DocumentOut])
@@ -134,4 +144,22 @@ def extract(document_id: int, db: DB, user: CurrentUser, settings: AppSettings, 
     out = assist.extract_from_document(db, user, settings, document_id)
     if apply:
         out["applied"] = assist.apply_proposals(db, user, document_id, out)
+    return out
+
+
+@router.get("/{document_id}/tables", summary="Tabelle di dati (data + numeri) trovate nel testo del documento")
+def document_tables(document_id: int, db: DB, user: CurrentUser):
+    from ...services import doc_tables
+
+    return doc_tables.find_tables(db, user, document_id)
+
+
+@router.post("/{document_id}/tables/{index}/series", status_code=status.HTTP_201_CREATED, response_model=SeriesDetailOut,
+             summary="Crea una serie da una colonna di una tabella del documento (fonte: documento e pagina)")
+def table_to_series(document_id: int, index: int, data: TableSeriesIn, db: DB, user: CurrentUser):
+    from ...services import doc_tables, finance
+
+    s, warnings = doc_tables.create_series(db, user, document_id, index, data.column, data.name, data.unit, data.category)
+    out = finance.to_out(db, s, detail=True)
+    out.import_warnings = warnings
     return out

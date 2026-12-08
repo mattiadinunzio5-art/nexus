@@ -503,7 +503,8 @@ export interface GraphNode {
 export interface GraphData {
   nodes: GraphNode[];
   edges: Relation[];
-  stats: { entities: number; relations: number; shown_nodes: number; shown_edges: number; components: number; by_provenance: Record<Provenance, number> };
+  stats: { entities: number; relations: number; shown_nodes: number; shown_edges: number; components: number; by_provenance: Record<Provenance, number>;
+    bridges?: { source_entity_id: number; source_name: string; target_entity_id: number; target_name: string; chunk_id: number; quote: string }[] };
 }
 
 export interface DataItem {
@@ -904,3 +905,5 @@ export interface SourceAssessment {
   reasons: string[];
   content_note: string;
 }
+
+export interface DocumentTable { index: number; chunk_id: number; page: number | null; locator: string; columns: number; rows: [string, number[]][]; first: string; last: string }
