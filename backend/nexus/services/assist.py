@@ -193,10 +193,15 @@ def _listy(text: str) -> bool:
     return stops / len(words) < 1 / 45 and caps > 0.3
 
 
+_DAY_MONTH = re.compile(r"\b\d{1,2}(?:º|°)?\s+(?:" + _MONTHS + r")\b", re.IGNORECASE)
+
+
 def _chunk_score(text: str) -> float:
     if _listy(text):
         return -1.0
-    return 3 * len(_FULL_DATE.findall(text)) + len(set(_YEAR.findall(text))) + min(len(text), 1200) / 1200
+    # Anche le date senza anno («deciso il 13 settembre»): nei testi d'epoca l'anno è spesso detto prima.
+    return (3 * len(_FULL_DATE.findall(text)) + 2 * len(_DAY_MONTH.findall(text)) + len(set(_YEAR.findall(text)))
+            + min(len(text), 1200) / 1200)
 
 
 def _pick_chunks(chunks: list, budget: int) -> list:
@@ -235,6 +240,8 @@ def _year_supported(y: int, quote: str, chunk_text: str) -> bool:
     """L'anno proposto si legge nella citazione o accanto a essa nel passaggio (entro ~300 caratteri)."""
     if str(y) in quote:
         return True
+    if _DAY_MONTH.search(quote) and str(y) in chunk_text:
+        return True  # «il 13 settembre»: l'anno è detto altrove nello stesso passaggio
     i = _norm(chunk_text).find(_norm(quote))
     near = _norm(chunk_text)[max(0, i - 300): i + len(quote) + 300] if i >= 0 else ""
     return str(y) in near

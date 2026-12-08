@@ -226,3 +226,32 @@ def test_lab_saves_project_and_roman_articles_and_missing_field_message(client):
     assert "art. IV" in locs and "art. I" in locs
     m = client.post("/api/projects", json={"name": "X"}).json()["error"]["message"]
     assert "«title»" in m
+
+
+def test_day_month_quote_takes_year_from_passage_and_series_change(client):
+    from nexus.services.assist import _chunk_score, _year_supported
+
+    txt = "Nel 1992 le tensioni crebbero. " + "Testo di contesto sulle riserve valutarie e sui mercati. " * 8 + \
+          "Il riallineamento, deciso il 13 settembre, finiva col riguardare soltanto la parità della lira."
+    assert _year_supported(1992, "Il riallineamento, deciso il 13 settembre", txt)
+    assert _chunk_score(txt) > _chunk_score("Nel 1992 le tensioni crebbero. " * 10)
+    r = client.post("/api/research/ask", json={"question": "x"})  # endpoint vivo
+    assert r.status_code in (200, 422)
+
+
+def test_series_context_reports_change_and_maximum(client):
+    from nexus.models import Observation, Series, User
+    from nexus.services.research import series_context
+
+    db = client.app.state.database.session_factory()
+    user = db.query(User).order_by(User.id).first()
+    x = Series(owner_id=user.id, name="Lira/marco", category="fx", country="Italy", connector="upload", source_series_id="lm2",
+               source_label="Banca d'Italia", unit="ITL", frequency="M", params={})
+    x.observations = [Observation(date=f"1992-{m:02d}-01", value=v) for m, v in ((7, 757.7), (8, 759.7), (12, 894.0))]
+    db.add(x)
+    db.commit()
+    pid = client.post("/api/projects", json={"title": "L", "research_question": "?"}).json()["id"]
+    client.post(f"/api/projects/{pid}/items", json={"item_type": "series", "item_id": x.id})
+    t = series_context(db, user, pid, "Quanto si svalutò la lira nel 1992?")[0]["text"]
+    assert "Massimo 894 (1992-12)" in t and "+18.0%" in t
+    db.close()
