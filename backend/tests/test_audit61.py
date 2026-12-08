@@ -349,3 +349,33 @@ def test_document_table_becomes_series(client):
     assert s.status_code == 201, s.text
     out = s.json()
     assert "Bollettino 1993" in out["source_label"] and out["import_warnings"]
+
+
+def test_check_figures_flags_wrong_currency_and_month_and_drops_contradicted_missing():
+    from nexus.agents.workflow import check_figures, drop_contradicted_missing, largest_move
+
+    ev = [{"id": "E1", "kind": "passage", "text": "Il cambio scese a 850 lire per marco dopo il 1992; il tasso fu portato al 13,75% a luglio."},
+          {"id": "E2", "kind": "series", "text": "x", "stats": {"window": {"values": [["1992-07-01", 13.75], ["1992-08-01", 13.25]]}}}]
+    claims = [{"type": "documented_fact", "text": "La lira arrivò a 850 lire per dollaro.", "evidence": ["E1"]},
+              {"type": "documented_fact", "text": "A lug-1992 il tasso era 13,25 %.", "evidence": ["E2"]},
+              {"type": "documented_fact", "text": "A luglio 1992 il tasso era 13,75%.", "evidence": ["E2"]},
+              {"type": "documented_fact", "text": "Gli impegni di risanamento del governo Amato nel 1993 furono approvati.", "evidence": ["E1"]},
+              {"type": "missing", "text": "Gli impegni di risanamento del governo Amato nel 1993 non compaiono nei documenti.", "evidence": []}]
+    assert check_figures(claims, ev) == 2
+    assert claims[0]["type"] == "to_verify" and "marco" in claims[0]["note"]
+    assert claims[1]["type"] == "to_verify" and "1992-08" in claims[1]["note"] and claims[2]["type"] == "documented_fact"
+    assert drop_contradicted_missing(claims) == 1 and all(c["type"] != "missing" for c in claims)
+    vals = [("1992-07", 757.7), ("1992-08", 759.7), ("1992-09", 806.9), ("1992-10", 882.0), ("1992-12", 894.0), ("1992-11", 859.5)]
+    assert "+18.0%" in largest_move(vals) and "(1992-07)" in largest_move(vals)
+
+
+def test_project_graph_includes_entities_extracted_from_project_documents(client):
+    p = client.post("/api/projects", json={"title": "Lira"}).json()
+    d = client.post("/api/documents", files={"file": ("a.txt", b"La Bundesbank e la Banca d'Italia nel 1992.\n" * 3)},
+                    data={"title": "Doc", "category": "source_material", "project_id": str(p["id"])}).json()
+    a = client.post("/api/graph/entities", json={"name": "Bundesbank", "entity_type": "organization", "document_id": d["id"]}).json()
+    b = client.post("/api/graph/entities", json={"name": "Banca d'Italia", "entity_type": "organization", "document_id": d["id"]}).json()
+    client.post("/api/graph/relations", json={"source_entity_id": a["id"], "target_entity_id": b["id"], "relation_type": "related_to",
+                                              "provenance": "user_hypothesis"})
+    g = client.get("/api/graph", params={"project_id": p["id"]}).json()
+    assert len(g["nodes"]) == 2 and len(g["edges"]) == 1
