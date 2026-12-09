@@ -348,13 +348,22 @@ def _absence_disproved(chk: dict, claim: dict, ev: dict) -> bool:
 def _own_month(text: str, pos: int) -> str | None:
     """Il mese della cifra, cercato solo tra la cifra precedente e la successiva: in «10,5% nel maggio 1993 e 8% alla fine
     del 1993» il mese di maggio non appartiene all'8."""
+    lo, hi = _own_span(text, pos)
+    return _month_near(text[lo:hi], pos - lo)
+
+
+def _own_span(text: str, pos: int) -> tuple[int, int]:
+    """La parte di frase che appartiene a una cifra: fino a metà strada dalle cifre vicine, senza superare «;», «:» o
+    una proposizione nuova («, contenere …»)."""
     figs = [p for _, p in _figures(text)]
     prev = max((p for p in figs if p < pos), default=0)
     nxt = min((p for p in figs if p > pos), default=len(text))
     lo = (prev + pos) // 2 if prev else 0  # a metà strada: il mese più vicino all'altra cifra è suo
     hi = (pos + nxt) // 2 if nxt < len(text) else len(text)
-    seg = text[lo:hi]
-    return _month_near(seg, pos - lo)
+    cut = [m.end() for m in re.finditer(r"[;:]|,\s+(?=\w+(?:are|ere|ire)\b)", text[lo:pos])]
+    if cut:
+        lo += cut[-1]
+    return lo, hi
 
 
 def _passage_has(evidence: list[dict], v: float, month: str) -> bool:
@@ -434,7 +443,9 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                     cc, ce = _currencies(near_c), _currencies(near_e)
                     if cc and ce and (not cc & ce or (cc - ce and ce - cc)):
                         problems.append(f"{fmt_num(v)}: la fonte parla di {', '.join(sorted(ce))}, non di {', '.join(sorted(cc))}")
-                    qc, qe = _quantities(text[max(0, pos - 60):pos + 10]), _quantities(et[max(0, epos - 120):epos + 20])
+                    lo_c, hi_c = _own_span(text, pos)
+                    qc = _quantities(text[max(lo_c, pos - 60):min(hi_c, pos + 10)])
+                    qe = _quantities(et[max(0, epos - 120):epos + 20])
                     if qc and qe and not qc & qe:
                         problems.append(f"{fmt_num(v)}: nella fonte è {', '.join(sorted(qe))}, non {', '.join(sorted(qc))}")
                     em = _month_near(et, epos, 80)
@@ -534,7 +545,7 @@ def check_event_dates(claims: list[dict], evidence: list[dict]) -> int:
     return flagged
 
 
-_UE = re.compile(r"\bunione europea\b", re.I)
+_UE = re.compile(r"\b(?:[Uu]nione [Ee]uropea|UE)\b")
 _EURO_AREA = re.compile(r"zona (?:dell'?)?euro|eurozona|area (?:dell'?)?euro", re.I)
 
 
@@ -560,7 +571,7 @@ def flag_anachronisms(claims: list[dict]) -> int:
 
 
 _META = re.compile(r"^\s*(?:(?:l['’]enciclopedia\s+)?(?:la tappa|il documento|la fonte|le fonti|la voce|l['’]articolo di|wikipedia|"
-                   r"il dibattito|le evidenze|gli atti|il resoconto|la relazione|il testo)\b[^.]{0,120}?"
+                   r"il dibattito|le evidenze|l['’]evidenza(?:\s+(?:secondaria|primaria))?|gli atti|il resoconto|la relazione|il testo)\b[^.]{0,120}?"
                    r"\b(?:tratta|menziona|cita|parla|descrive|riguarda|si concentra|si occupa|discute|accenna|evidenzia|esamina)"
                    r"|viene (?:evidenziato|sottolineato|osservato|riportato|ricordato)\b)", re.I)
 
@@ -581,6 +592,8 @@ def fix_italian(claims: list[dict]) -> None:
         t = re.sub(r"\bi (?=s[^aeiouàèéìòù\s]|z|gn|ps|x)", "gli ", t)
         for a, b in _WORDS_IT.items():
             t = re.sub(rf"\b{a}\b", b, t)
+        t = re.sub(r"\bEMC\b", "SME", t)  # sigla inesistente per gli Accordi europei di cambio
+        t = re.sub(r"\b([Uu])na (?=riallineamento|accordo|prestito|meccanismo|regolamento)", lambda m: m.group(1) + "n ", t)
         c["text"] = t
         c["text"] = re.sub(r"\b([Nn]el|[Dd]el|[Aa]l|[Dd]al|[Ss]ul) (?=[aeiouAEIOU])",
                            lambda m: {"nel": "nell'", "del": "dell'", "al": "all'", "dal": "dall'", "sul": "sull'"}[m.group(1).lower()]
