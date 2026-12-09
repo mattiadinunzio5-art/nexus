@@ -319,7 +319,7 @@ def _excerpt(text: str, claim: str, n: int) -> str:
     spans: list[list[int]] = []
     w = max(120, n // max(1, len(hits) + len(keep)) // 2)
     for pos in sorted(keep + hits):
-        lo, hi = max(0, pos - w), min(len(text), pos + w)
+        lo, hi = max(0, pos - w), min(len(text), pos + 2 * w)  # dopo la parola chiave: «… analoga decisione per la lira»
         if spans and lo <= spans[-1][1]:
             spans[-1][1] = max(spans[-1][1], hi)
         else:
@@ -343,6 +343,18 @@ def _absence_disproved(chk: dict, claim: dict, ev: dict) -> bool:
     texts = [ev[i]["text"] for i in claim.get("evidence", []) if i in ev]
     have = [w for t in texts for w, _ in _figures(t)]
     return all(any(abs(w - v) <= max(abs(v) * 0.001, 0.0001) for w in have) for v in figs)
+
+
+def _own_month(text: str, pos: int) -> str | None:
+    """Il mese della cifra, cercato solo tra la cifra precedente e la successiva: in «10,5% nel maggio 1993 e 8% alla fine
+    del 1993» il mese di maggio non appartiene all'8."""
+    figs = [p for _, p in _figures(text)]
+    prev = max((p for p in figs if p < pos), default=0)
+    nxt = min((p for p in figs if p > pos), default=len(text))
+    lo = (prev + pos) // 2 if prev else 0  # a metà strada: il mese più vicino all'altra cifra è suo
+    hi = (pos + nxt) // 2 if nxt < len(text) else len(text)
+    seg = text[lo:hi]
+    return _month_near(seg, pos - lo)
 
 
 def _passage_has(evidence: list[dict], v: float, month: str) -> bool:
@@ -389,7 +401,7 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
         problems = []
         for v, pos in _figures(text)[:6]:
             near_c = text[max(0, pos - 50):pos + 50]
-            month = None if _is_range(text, pos) else _month_near(text, pos)
+            month = None if _is_range(text, pos) else _own_month(text, pos)
             months_in_claim = _claim_months(text)
             found = False
             for e in cited:
@@ -522,6 +534,7 @@ def check_event_dates(claims: list[dict], evidence: list[dict]) -> int:
     return flagged
 
 
+_UE = re.compile(r"\bunione europea\b", re.I)
 _EURO_AREA = re.compile(r"zona (?:dell'?)?euro|eurozona|area (?:dell'?)?euro", re.I)
 
 
@@ -531,6 +544,13 @@ def flag_anachronisms(claims: list[dict]) -> int:
     for c in claims:
         text = c.get("text", "")
         years = [int(y) for y in re.findall(r"\b(19\d\d|20[0-3]\d)\b", text)]
+        if c.get("type") != "missing" and _UE.search(text) and years and (max(years) < 1993 or (
+                max(years) == 1993 and re.search(r"gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre", text, re.I))):
+            c["type"] = "to_verify"
+            c["note"] = ("Anacronismo: l'Unione europea nasce il 1° novembre 1993; prima si parla di Comunità europea. "
+                         + str(c.get("note", ""))).strip()
+            flagged += 1
+            continue
         if c.get("type") != "missing" and _EURO_AREA.search(text) and years and max(years) < 1999:
             c["type"] = "to_verify"
             c["note"] = ("Anacronismo: la zona euro nasce nel 1999; prima si parla di SME o di Comunità europea. "
@@ -539,8 +559,10 @@ def flag_anachronisms(claims: list[dict]) -> int:
     return flagged
 
 
-_META = re.compile(r"^\s*(?:l['’]enciclopedia\s+)?(?:la tappa|il documento|la fonte|le fonti|la voce|l['’]articolo di|wikipedia)\b[^.]{0,80}?"
-                   r"\b(?:tratta|menziona|cita|parla|descrive|riguarda|si concentra|si occupa)", re.I)
+_META = re.compile(r"^\s*(?:(?:l['’]enciclopedia\s+)?(?:la tappa|il documento|la fonte|le fonti|la voce|l['’]articolo di|wikipedia|"
+                   r"il dibattito|le evidenze|gli atti|il resoconto|la relazione|il testo)\b[^.]{0,120}?"
+                   r"\b(?:tratta|menziona|cita|parla|descrive|riguarda|si concentra|si occupa|discute|accenna|evidenzia|esamina)"
+                   r"|viene (?:evidenziato|sottolineato|osservato|riportato|ricordato)\b)", re.I)
 
 
 def drop_meta_claims(claims: list[dict]) -> int:
