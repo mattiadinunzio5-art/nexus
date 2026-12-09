@@ -523,3 +523,14 @@ def test_event_dates_anachronisms_and_loan_gaps():
     claims = [{"type": "documented_fact", "text": "Con il prestito della Comunità del 1993 l'Italia si impegnò a ridurre il fabbisogno al 9,3% e 7,3%."},
               {"type": "missing", "text": "Gli impegni specifici assunti nell'ambito del prestito comunitario non sono riportati."}]
     assert drop_contradicted_missing(claims) == 1
+
+
+def test_loan_gap_dropped_with_one_figure_and_excerpt_keeps_keywords():
+    from nexus.agents.workflow import _excerpt, drop_contradicted_missing
+
+    claims = [{"type": "documented_fact", "text": "La Comunità europea ha accordato alla Repubblica italiana un prestito di 8 000 milioni di ECU."},
+              {"type": "missing", "text": "Mancano dettagli sugli impegni presi dall'Italia con il prestito comunitario del 1993."}]
+    assert drop_contradicted_missing(claims) == 1
+    text = "Articolo 1: prestito per sostenere la bilancia dei pagamenti. " + "testo neutro. " * 120 + "Decisione 93/67 del 18 gennaio 1993."
+    ex = _excerpt(text, "La Decisione 93/67 del 18 gennaio 1993 sostiene la bilancia dei pagamenti.", 600)
+    assert "bilancia" in ex and "93/67" in ex
