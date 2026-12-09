@@ -557,3 +557,16 @@ def test_meta_claims_dropped_and_devalutare_fixed():
     assert drop_meta_claims(claims) == 2
     fix_italian(claims)
     assert "svalutare" in claims[0]["text"]
+
+
+def test_figure_month_is_its_own_and_more_meta():
+    from nexus.agents.workflow import _own_month, _figures, drop_meta_claims, flag_anachronisms
+
+    t = "Il tasso scese al 10,5% nel maggio 1993 e all'8% alla fine del 1993."
+    pos8 = [p for v, p in _figures(t) if v == 8][0]
+    assert _own_month(t, pos8) is None
+    claims = [{"type": "interpretation", "text": "Il dibattito parlamentare britannico del 24 settembre 1992 discute la svalutazione della lira."},
+              {"type": "interpretation", "text": "Viene evidenziato che la svalutazione si inserisce in un contesto volatile."},
+              {"type": "interpretation", "text": "Le evidenze della tappa accennano a una svalutazione della lira nel 1992."}]
+    assert drop_meta_claims(claims) == 3
+    assert flag_anachronisms([{"type": "interpretation", "text": "Nel gennaio 1993 l'Unione europea impose regole rigide."}]) == 1
