@@ -34,7 +34,7 @@ from ..models import Entity, HistoricalEvent, ResearchRun, Series, Source, User
 from ..models.graph import RELATION_TYPES
 from ..research.answer import extract_claims
 from ..research.safety import wrap_untrusted
-from ..research.text import terms
+from ..research.text import strip_accents, terms
 from . import guard, llm, prompts
 
 
@@ -291,12 +291,15 @@ def _excerpt(text: str, claim: str, n: int) -> str:
     hits = []
     for v, _ in _figures(claim)[:8]:
         hits += [pos for w, pos in _figures(text) if abs(w - v) <= max(abs(v) * 0.001, 0.0001)][:2]
-    if not hits:
-        low = text.lower()
-        for t in sorted(set(terms(claim)), key=len, reverse=True)[:6]:
-            i = low.find(t)
-            if i >= 0:
-                hits.append(i)
+    low = strip_accents(text.lower())  # anche le parole chiave: «bilancia dei pagamenti» può stare lontano dalle cifre
+    words = 0
+    for t in sorted(set(terms(claim)), key=len, reverse=True):
+        i = low.find(t)
+        if i >= 0 and len(t) >= 6:
+            hits.append(i)
+            words += 1
+        if words >= (3 if hits else 6):
+            break
     keep = [m.start() for m in re.finditer(r"(?m)^.*NELLA FINESTRA", text)][:1]
     spans: list[list[int]] = []
     w = max(120, n // max(1, len(hits) + len(keep)) // 2)
@@ -434,7 +437,7 @@ def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = 
     # Fonti raccolte (titolo ed ente): «mancano i comunicati della Banca d'Italia» quando un documento della Banca d'Italia è E1.
     sources = [set(terms(f"{e.get('label', '')} {e.get('source', '')}")) for e in (evidence or []) if e.get("kind") == "passage"]
     # Affermazioni con almeno due cifre: «gli impegni del prestito non sono descritti» quando una dà ECU e percentuali.
-    rich = [set(terms(c.get("text", ""))) for c in claims if c.get("type") != "missing" and len(_figures(c.get("text", ""))) >= 2]
+    rich = [set(terms(c.get("text", ""))) for c in claims if c.get("type") != "missing" and _figures(c.get("text", ""))]
     out, removed = [], 0
     for c in claims:
         if c.get("type") == "missing":
