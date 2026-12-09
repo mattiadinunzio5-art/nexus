@@ -570,3 +570,17 @@ def test_figure_month_is_its_own_and_more_meta():
               {"type": "interpretation", "text": "Le evidenze della tappa accennano a una svalutazione della lira nel 1992."}]
     assert drop_meta_claims(claims) == 3
     assert flag_anachronisms([{"type": "interpretation", "text": "Nel gennaio 1993 l'Unione europea impose regole rigide."}]) == 1
+
+
+def test_quantity_in_own_clause_ue_acronym_and_fixes():
+    from nexus.agents.workflow import check_figures, drop_meta_claims, fix_italian, flag_anachronisms
+
+    ev = [{"id": "E4", "kind": "passage", "text": "Contenere la crescita di M2 tra il 5 e il 7 per cento; l'inflazione al 5 per cento."}]
+    c = {"type": "documented_fact", "text": "Il programma mirava a stabilizzare il debito pubblico, contenere la crescita di M2 tra il 5% e il 7% nel 1993.",
+         "evidence": ["E4"]}
+    assert check_figures([c], ev) == 0
+    assert flag_anachronisms([{"type": "interpretation", "text": "Nel 1988 l'UE aveva già definito un meccanismo."}]) == 1
+    assert drop_meta_claims([{"type": "to_verify", "text": "L'evidenza secondaria tratta principalmente del contesto del 1979."}]) == 1
+    x = [{"text": "L'uscita dall'EMC sarebbe stata una riallineamento generale."}]
+    fix_italian(x)
+    assert "SME" in x[0]["text"] and "un riallineamento" in x[0]["text"]
