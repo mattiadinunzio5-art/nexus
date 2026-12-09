@@ -183,6 +183,9 @@ def dedupe_claims(claims: list[dict]) -> int:
     return removed
 
 
+_RANKING = re.compile(r"\b(?:prim[oa]|second[oa]|terz[oa]|ultim[oa]|unic[oa]|subito dopo|subito prima)\b", re.I)
+
+
 def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
     """Le fonti primarie vanno citate per prime; un dato puntuale (cifra o data) che poggia SOLO su fonti secondarie,
     quando il progetto ha fonti primarie, diventa «da verificare» sulla primaria (es. una data presa da un'enciclopedia)."""
@@ -196,7 +199,7 @@ def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
         passages = [i for i in ev if i in cls and evidence_kind(evidence, i) == "passage"]
         if (has_primary and c.get("type") in ("documented_fact", "estimate", "interpretation") and passages
                 and all(cls[i] == "secondary" for i in passages)
-                and _SPECIFIC.search(c.get("text", ""))):
+                and (_SPECIFIC.search(c.get("text", "")) or _RANKING.search(c.get("text", "")))):
             c["type"] = "to_verify"
             c["note"] = ("Dato puntuale sostenuto solo da fonti secondarie: va controllato sulle fonti primarie del progetto "
                          "prima di presentarlo come fatto. " + str(c.get("note", ""))).strip()
@@ -232,6 +235,18 @@ def _figures(text: str) -> list[tuple[float, int]]:
             continue  # «24 giugno 1988»: il giorno di una data, non una cifra
         out.append((v, m.start()))
     return out
+
+
+_QUANT = [("fabbisogno", re.compile(r"fabbisogn|borrowing requirement", re.I)),
+          ("avanzo primario", re.compile(r"(?:avanzo|surplus|saldo)\s+primari", re.I)),
+          ("disavanzo primario", re.compile(r"(?:disavanzo|deficit)\s+primari", re.I)),
+          ("debito", re.compile(r"\bdebito\b|\bdebt\b", re.I)),
+          ("inflazione", re.compile(r"inflazion|prezzi al consumo|inflation", re.I))]
+
+
+def _quantities(text: str) -> set[str]:
+    """Grandezze di finanza pubblica nominate vicino a una cifra: fabbisogno e disavanzo primario non sono la stessa cosa."""
+    return {name for name, rx in _QUANT if rx.search(text or "")}
 
 
 def _currencies(text: str) -> set[str]:
@@ -407,6 +422,9 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                     cc, ce = _currencies(near_c), _currencies(near_e)
                     if cc and ce and (not cc & ce or (cc - ce and ce - cc)):
                         problems.append(f"{fmt_num(v)}: la fonte parla di {', '.join(sorted(ce))}, non di {', '.join(sorted(cc))}")
+                    qc, qe = _quantities(text[max(0, pos - 60):pos + 10]), _quantities(et[max(0, epos - 120):epos + 20])
+                    if qc and qe and not qc & qe:
+                        problems.append(f"{fmt_num(v)}: nella fonte è {', '.join(sorted(qe))}, non {', '.join(sorted(qc))}")
                     em = _month_near(et, epos, 80)
                     if month and em and not _same_month(month, em):
                         problems.append(f"{fmt_num(v)}: nella fonte il valore è riferito a {em}, non a {month}")
