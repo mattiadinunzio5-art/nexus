@@ -494,3 +494,17 @@ def test_verifier_check_is_attached_to_the_right_claim():
     assert _match_check(batch, {"n": 2, "start": "Le privatizzazioni resero 7 mila"}) is batch[0]
     assert _match_check(batch, {"n": 2, "start": "Il cambio arrivò a quasi"}) is batch[1]
     assert _match_check(batch, {"n": 1, "start": "Una frase del tutto diversa qui"}) is None
+
+
+def test_verifier_sees_the_figures_and_absence_claims_are_checked():
+    from nexus.agents.workflow import _absence_disproved, _excerpt, drop_contradicted_missing
+
+    text = "Premessa generica. " * 80 + "Le privatizzazioni dovranno rendere 7 000 miliardi nel 1993, 15 000 nel 1994 e 12 000 nel 1995."
+    claim = {"text": "Privatizzazioni per 7 000, 15 000 e 12 000 miliardi.", "evidence": ["E16"]}
+    assert "15 000" in _excerpt(text, claim["text"], 700)
+    ev = {"E16": {"text": text}}
+    assert _absence_disproved({"reason": "E16 non contiene le cifre"}, claim, ev)
+    assert not _absence_disproved({"reason": "nesso causale non sostenuto"}, claim, ev)
+    claims = [{"type": "documented_fact", "text": "Il prestito comunitario del 1993 fu di 8 000 milioni di ECU con deficit al 9,3% e 7,3%."},
+              {"type": "missing", "text": "Gli impegni specifici assunti dall'Italia con il prestito comunitario non sono descritti."}]
+    assert drop_contradicted_missing(claims) == 1
