@@ -546,3 +546,14 @@ def test_quantity_mismatch_and_secondary_ranking():
            {"id": "E9", "kind": "passage", "text": "Wikipedia", "source_class": "secondary"}]
     r = {"type": "documented_fact", "text": "L'Italia fu la seconda a lasciare il meccanismo, subito dopo la Spagna.", "evidence": ["E9"]}
     assert prefer_primary([r], ev2) == 1
+
+
+def test_meta_claims_dropped_and_devalutare_fixed():
+    from nexus.agents.workflow import drop_meta_claims, fix_italian
+
+    claims = [{"type": "to_verify", "text": "L'enciclopedia Wikipedia in inglese menziona la lira italiana nella voce sul Mercoledì Nero."},
+              {"type": "to_verify", "text": "La tappa tratta principalmente la crisi della sterlina britannica."},
+              {"type": "documented_fact", "text": "La lira fu costretta a devalutare nel settembre 1992."}]
+    assert drop_meta_claims(claims) == 2
+    fix_italian(claims)
+    assert "svalutare" in claims[0]["text"]
