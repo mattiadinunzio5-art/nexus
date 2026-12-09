@@ -447,7 +447,7 @@ def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = 
                     or any(len(st) >= 2 and len(ct & st) >= max(2, len(st) - 1) for st in series)
                     or (re.search(r"\b(?:dati|serie|valori|tass[oi]|cambi[o]?|quotazion)", text, re.I)
                         and any(len(ct & {w for w in st if len(w) > 3}) >= 2 for st in series))
-                    or any(len(ct & {w for w in f if len(w) >= 6}) >= 2 for f in rich)
+                    or any(len({w[:6] for w in ct if len(w) >= 6} & {w[:6] for w in f if len(w) >= 6}) >= 2 for f in rich)
                     or (re.search(r"fonti? primari|documenti? ufficial|comunicat|verbali|relazion", text, re.I)
                         and any(len(ct & so) >= 2 for so in sources)))):
                 removed += 1
@@ -457,7 +457,64 @@ def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = 
     return removed
 
 
-_WORDS_IT = {"devalorizzazione": "svalutazione", "devalutazione": "svalutazione"}
+_WORDS_IT = {"devalorizzazione": "svalutazione", "devalutazione": "svalutazione", "realineazione": "riallineamento",
+             "realineamento": "riallineamento"}
+
+_DAY_DATE = re.compile(r"\b([0-3]?\d)\s+(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)"
+                       r"(?:\s+(1[6-9]\d\d|20\d\d))?", re.I)
+_EVENTS = {"uscita": re.compile(r"sospe[snz]|uscit|esclus|abbandon|fluttua|lasciò|lascia(?:re|to) (?:lo|gli)", re.I),
+           "riallineamento": re.compile(r"riallinea|realign|svalut|nuov[ae] parit", re.I)}
+
+
+def check_event_dates(claims: list[dict], evidence: list[dict]) -> int:
+    """Data giusta, evento sbagliato: «il 13 settembre la lira uscì dallo SME» quando le fonti legano il 13 al
+    riallineamento e l'uscita a un altro giorno. Si guarda solo il contesto della data nelle fonti."""
+    passages = [e.get("text", "") for e in evidence if e.get("kind") == "passage"]
+    flagged = 0
+    for c in claims:
+        if c.get("type") not in ("documented_fact", "estimate", "interpretation"):
+            continue
+        text = c.get("text", "")
+        for m in _DAY_DATE.finditer(text):
+            after = text[m.end():m.end() + 120]
+            kinds = [k for k, rx in _EVENTS.items() if rx.search(after)]
+            if len(kinds) != 1:
+                continue
+            day, month = int(m.group(1)), m.group(2).lower()
+            at_date, elsewhere = set(), False
+            date_rx = re.compile(rf"\b{day}\s+{month}", re.I)
+            for t in passages:
+                for d in date_rx.finditer(t):
+                    lo = max(t.rfind(". ", 0, d.start()), t.rfind("\n", 0, d.start()), d.start() - 200) + 1
+                    hi = min(x for x in (t.find(". ", d.end()), t.find("\n", d.end()), d.end() + 200, len(t)) if x >= 0)
+                    ctx = t[lo:hi]  # la frase della data: la frase dopo può parlare di un altro giorno
+                    at_date |= {k for k, rx in _EVENTS.items() if rx.search(ctx)}
+                if _EVENTS[kinds[0]].search(t) and _DAY_DATE.search(t):
+                    elsewhere = True
+            if at_date and kinds[0] not in at_date and elsewhere:
+                c["type"] = "to_verify"
+                c["note"] = (f"Data da controllare: nelle fonti il {day} {month} è legato a «{', '.join(sorted(at_date))}», "
+                             f"non a «{kinds[0]}». " + str(c.get("note", ""))).strip()
+                flagged += 1
+                break
+    return flagged
+
+
+_EURO_AREA = re.compile(r"zona (?:dell'?)?euro|eurozona|area (?:dell'?)?euro", re.I)
+
+
+def flag_anachronisms(claims: list[dict]) -> int:
+    """«Zona euro» per fatti anteriori al 1999: anacronismo (allora c'erano lo SME e l'ECU)."""
+    flagged = 0
+    for c in claims:
+        text = c.get("text", "")
+        years = [int(y) for y in re.findall(r"\b(19\d\d|20[0-3]\d)\b", text)]
+        if c.get("type") != "missing" and _EURO_AREA.search(text) and years and max(years) < 1999:
+            c["type"] = "to_verify"
+            c["note"] = ("Anacronismo: la zona euro nasce nel 1999; prima si parla di SME o di Comunità europea. "
+                         + str(c.get("note", ""))).strip()
+            flagged += 1
+    return flagged
 
 
 def fix_italian(claims: list[dict]) -> None:
@@ -1049,6 +1106,7 @@ class Runner:
             twins = dedupe_claims(claims)
             secondary = prefer_primary(claims, evidence)
             wrong_figs = check_figures(claims, evidence)
+            wrong_figs += check_event_dates(claims, evidence) + flag_anachronisms(claims)
             fix_italian(claims)
         except Exception as exc:  # noqa: BLE001 - i controlli finali non devono far fallire la ricerca
             self.step("reviewer", status="failed", executor="local", summary="Controlli finali non riusciti.", error=str(exc))

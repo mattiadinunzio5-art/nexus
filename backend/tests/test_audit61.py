@@ -508,3 +508,18 @@ def test_verifier_sees_the_figures_and_absence_claims_are_checked():
     claims = [{"type": "documented_fact", "text": "Il prestito comunitario del 1993 fu di 8 000 milioni di ECU con deficit al 9,3% e 7,3%."},
               {"type": "missing", "text": "Gli impegni specifici assunti dall'Italia con il prestito comunitario non sono descritti."}]
     assert drop_contradicted_missing(claims) == 1
+
+
+def test_event_dates_anachronisms_and_loan_gaps():
+    from nexus.agents.workflow import check_event_dates, drop_contradicted_missing, flag_anachronisms
+
+    ev = [{"id": "E1", "kind": "passage", "text": "Il 13 settembre 1992 fu deciso il riallineamento della lira. "
+           "Il 17 settembre l'Italia sospese la partecipazione della lira agli accordi di cambio."}]
+    bad = {"type": "documented_fact", "text": "Il 13 settembre 1992 la lira è stata esclusa dagli accordi di cambio dello SME.", "evidence": ["E1"]}
+    ok = {"type": "documented_fact", "text": "Il 13 settembre 1992 fu deciso il riallineamento della lira.", "evidence": ["E1"]}
+    assert check_event_dates([bad, ok], ev) == 1 and bad["type"] == "to_verify" and ok["type"] == "documented_fact"
+    old = {"type": "interpretation", "text": "Le svalutazioni nella zona euro del 1992 colpirono la lira."}
+    assert flag_anachronisms([old]) == 1
+    claims = [{"type": "documented_fact", "text": "Con il prestito della Comunità del 1993 l'Italia si impegnò a ridurre il fabbisogno al 9,3% e 7,3%."},
+              {"type": "missing", "text": "Gli impegni specifici assunti nell'ambito del prestito comunitario non sono riportati."}]
+    assert drop_contradicted_missing(claims) == 1
