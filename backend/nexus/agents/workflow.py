@@ -283,6 +283,50 @@ def _match_check(batch: list[dict], chk: dict) -> dict | None:
     return best if best is not None and overlap(best) >= 0.5 else None
 
 
+def _excerpt(text: str, claim: str, n: int) -> str:
+    """Il pezzo di un'evidenza che serve a giudicare l'affermazione: le finestre attorno alle sue cifre e alle sue parole,
+    più la riga «NELLA FINESTRA» delle serie. Prima si mandavano i primi 700 caratteri e le cifre restavano fuori."""
+    if len(text) <= n:
+        return text
+    hits = []
+    for v, _ in _figures(claim)[:8]:
+        hits += [pos for w, pos in _figures(text) if abs(w - v) <= max(abs(v) * 0.001, 0.0001)][:2]
+    if not hits:
+        low = text.lower()
+        for t in sorted(set(terms(claim)), key=len, reverse=True)[:6]:
+            i = low.find(t)
+            if i >= 0:
+                hits.append(i)
+    keep = [m.start() for m in re.finditer(r"(?m)^.*NELLA FINESTRA", text)][:1]
+    spans: list[list[int]] = []
+    w = max(120, n // max(1, len(hits) + len(keep)) // 2)
+    for pos in sorted(keep + hits):
+        lo, hi = max(0, pos - w), min(len(text), pos + w)
+        if spans and lo <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], hi)
+        else:
+            spans.append([lo, hi])
+    if not spans:
+        return text[:n]
+    out = " … ".join(text[lo:hi] for lo, hi in spans)
+    return out[:n] if len(out) > n else out
+
+
+_ABSENT = re.compile(r"non (?:sono |è )?(?:present|contien|riport|indic|specific|menzion|cit)|assent|manca", re.I)
+
+
+def _absence_disproved(chk: dict, claim: dict, ev: dict) -> bool:
+    """Il verificatore dice che la fonte non contiene le cifre, ma ognuna (almeno due) è nel testo delle evidenze citate."""
+    if not _ABSENT.search(str(chk.get("reason", ""))):
+        return False
+    figs = [v for v, _ in _figures(claim.get("text", "")) if not 1800 <= v <= 2100]
+    if len(figs) < 2:
+        return False
+    texts = [ev[i]["text"] for i in claim.get("evidence", []) if i in ev]
+    have = [w for t in texts for w, _ in _figures(t)]
+    return all(any(abs(w - v) <= max(abs(v) * 0.001, 0.0001) for w in have) for v in figs)
+
+
 def _passage_has(evidence: list[dict], v: float, month: str) -> bool:
     """Un passaggio della ricerca riporta la stessa cifra per lo stesso mese (es. «8% a dicembre» in una relazione)."""
     for e in evidence:
@@ -389,6 +433,8 @@ def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = 
     series = [set(terms(e.get("label", ""))) - {"serie"} for e in (evidence or []) if e.get("kind") == "series"]
     # Fonti raccolte (titolo ed ente): «mancano i comunicati della Banca d'Italia» quando un documento della Banca d'Italia è E1.
     sources = [set(terms(f"{e.get('label', '')} {e.get('source', '')}")) for e in (evidence or []) if e.get("kind") == "passage"]
+    # Affermazioni con almeno due cifre: «gli impegni del prestito non sono descritti» quando una dà ECU e percentuali.
+    rich = [set(terms(c.get("text", ""))) for c in claims if c.get("type") != "missing" and len(_figures(c.get("text", ""))) >= 2]
     out, removed = [], 0
     for c in claims:
         if c.get("type") == "missing":
@@ -401,6 +447,7 @@ def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = 
                     or any(len(st) >= 2 and len(ct & st) >= max(2, len(st) - 1) for st in series)
                     or (re.search(r"\b(?:dati|serie|valori|tass[oi]|cambi[o]?|quotazion)", text, re.I)
                         and any(len(ct & {w for w in st if len(w) > 3}) >= 2 for st in series))
+                    or any(len(ct & {w for w in f if len(w) >= 6}) >= 2 for f in rich)
                     or (re.search(r"fonti? primari|documenti? ufficial|comunicat|verbali|relazion", text, re.I)
                         and any(len(ct & so) >= 2 for so in sources)))):
                 removed += 1
@@ -1048,7 +1095,8 @@ class Runner:
             def prompt(k: float, batch=batch) -> str:
                 parts = []
                 for n, c in enumerate(batch, start=1):
-                    srcs = "\n".join(wrap_untrusted(i, ev[i]["label"], ev[i]["text"][:int(700 * k)]) for i in c.get("evidence", [])[:3] if i in ev)
+                    srcs = "\n".join(wrap_untrusted(i, ev[i]["label"], _excerpt(ev[i]["text"], c["text"], int(900 * k)))
+                                     for i in c.get("evidence", [])[:3] if i in ev)
                     parts.append(f"{n}. {c['text']}\n{srcs}")
                 return "Affermazioni da verificare:\n\n" + "\n\n".join(parts)
             try:
@@ -1065,6 +1113,8 @@ class Runner:
                 fixed = str(chk.get("fixed_text") or "").strip()
                 if fixed and sorted(re.findall(r"\d+", fixed)) == sorted(re.findall(r"\d+", c["text"])) and 0.6 <= len(fixed) / max(1, len(c["text"])) <= 1.5:
                     c["text"] = fixed
+                if chk.get("verdict") in ("partial", "unsupported") and _absence_disproved(chk, c, ev):
+                    continue  # «la fonte non contiene la cifra», ma tutte le cifre ci sono: il verificatore ha letto male
                 if chk.get("verdict") in ("partial", "unsupported"):
                     c["type"] = "to_verify"
                     c["note"] = (f"Verificatore: {str(chk.get('reason', ''))[:400]} " + str(c.get("note", ""))).strip()
