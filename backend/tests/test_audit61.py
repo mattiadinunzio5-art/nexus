@@ -534,3 +534,15 @@ def test_loan_gap_dropped_with_one_figure_and_excerpt_keeps_keywords():
     text = "Articolo 1: prestito per sostenere la bilancia dei pagamenti. " + "testo neutro. " * 120 + "Decisione 93/67 del 18 gennaio 1993."
     ex = _excerpt(text, "La Decisione 93/67 del 18 gennaio 1993 sostiene la bilancia dei pagamenti.", 600)
     assert "bilancia" in ex and "93/67" in ex
+
+
+def test_quantity_mismatch_and_secondary_ranking():
+    from nexus.agents.workflow import check_figures, prefer_primary
+
+    ev = [{"id": "E4", "kind": "passage", "text": "Il fabbisogno del settore statale dovrà scendere al 9,3 per cento del PIL nel 1993."}]
+    c = {"type": "documented_fact", "text": "Obiettivi di deficit primario pari al 9,3% del PIL nel 1993.", "evidence": ["E4"]}
+    assert check_figures([c], ev) == 1 and "fabbisogno" in c["note"]
+    ev2 = [{"id": "E1", "kind": "passage", "text": "Ciampi", "source_class": "primary"},
+           {"id": "E9", "kind": "passage", "text": "Wikipedia", "source_class": "secondary"}]
+    r = {"type": "documented_fact", "text": "L'Italia fu la seconda a lasciare il meccanismo, subito dopo la Spagna.", "evidence": ["E9"]}
+    assert prefer_primary([r], ev2) == 1
