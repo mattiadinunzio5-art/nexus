@@ -478,7 +478,8 @@ def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = 
     return removed
 
 
-_WORDS_IT = {"devalorizzazione": "svalutazione", "devalutazione": "svalutazione", "realineazione": "riallineamento",
+_WORDS_IT = {"devalorizzazione": "svalutazione", "devalutazione": "svalutazione", "devalutare": "svalutare", "devalutò": "svalutò",
+             "devalutata": "svalutata", "devalutato": "svalutato", "realineazione": "riallineamento",
              "realineamento": "riallineamento"}
 
 _DAY_DATE = re.compile(r"\b([0-3]?\d)\s+(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)"
@@ -536,6 +537,19 @@ def flag_anachronisms(claims: list[dict]) -> int:
                          + str(c.get("note", ""))).strip()
             flagged += 1
     return flagged
+
+
+_META = re.compile(r"^\s*(?:l['’]enciclopedia\s+)?(?:la tappa|il documento|la fonte|le fonti|la voce|l['’]articolo di|wikipedia)\b[^.]{0,80}?"
+                   r"\b(?:tratta|menziona|cita|parla|descrive|riguarda|si concentra|si occupa)", re.I)
+
+
+def drop_meta_claims(claims: list[dict]) -> int:
+    """Toglie le frasi che descrivono le fonti invece dei fatti («La tappa tratta la crisi della sterlina», «Wikipedia
+    menziona la lira»): non sono dati né interpretazioni, e da verificare sono solo rumore."""
+    keep = [c for c in claims if c.get("type") == "missing" or not _META.search(c.get("text", ""))]
+    removed = len(claims) - len(keep)
+    claims[:] = keep
+    return removed
 
 
 def fix_italian(claims: list[dict]) -> None:
@@ -1129,6 +1143,7 @@ class Runner:
             wrong_figs = check_figures(claims, evidence)
             wrong_figs += check_event_dates(claims, evidence) + flag_anachronisms(claims)
             fix_italian(claims)
+            twins += drop_meta_claims(claims)
         except Exception as exc:  # noqa: BLE001 - i controlli finali non devono far fallire la ricerca
             self.step("reviewer", status="failed", executor="local", summary="Controlli finali non riusciti.", error=str(exc))
             return
@@ -1138,7 +1153,7 @@ class Runner:
         if restored:
             notes.append(f"{restored} affermazioni degli agenti reintegrate perché la sintesi non citava alcuni documenti raccolti.")
         if twins:
-            notes.append(f"{twins} affermazioni ripetute riunite.")
+            notes.append(f"{twins} affermazioni ripetute o che descrivono solo le fonti tolte.")
         if secondary:
             notes.append(f"{secondary} dati puntuali sostenuti solo da fonti secondarie spostati tra quelli da verificare.")
         if linked:
