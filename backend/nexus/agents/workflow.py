@@ -183,6 +183,8 @@ def dedupe_claims(claims: list[dict]) -> int:
     return removed
 
 
+_ORDER = re.compile(r"\b(?:prima (?:di|che) (?:l['’]|il |la |lo |i |gli |le )?[A-Z]|dopo (?:la |il |l['’])?[A-Z]\w+ e |subito dopo|seconda (?:economia|valuta|tra)|"
+                    r"prim[oa] (?:paese|valuta|a (?:uscire|svalutare|lasciare)))")
 _RANKING = re.compile(r"\b(?:prim[oa]|second[oa]|terz[oa]|ultim[oa]|unic[oa]|subito dopo|subito prima)\b", re.I)
 
 
@@ -197,13 +199,18 @@ def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
         ev.sort(key=lambda i: {"primary": 0, "": 1, "secondary": 2}.get(cls.get(i, ""), 1))
         c["evidence"] = ev
         passages = [i for i in ev if i in cls and evidence_kind(evidence, i) == "passage"]
-        if (has_primary and c.get("type") in ("documented_fact", "estimate", "interpretation") and passages
-                and all(cls[i] == "secondary" for i in passages)
+        secondary_only = has_primary and passages and all(cls[i] == "secondary" for i in passages)
+        if secondary_only and c.get("type") != "missing" and _ORDER.search(c.get("text", "")):
+            c["_drop"] = True  # «svalutò prima di Italia e Regno Unito» da un'enciclopedia, contro le fonti primarie: si toglie
+            flagged += 1
+            continue
+        if (secondary_only and c.get("type") in ("documented_fact", "estimate", "interpretation")
                 and (_SPECIFIC.search(c.get("text", "")) or _RANKING.search(c.get("text", "")))):
             c["type"] = "to_verify"
             c["note"] = ("Dato puntuale sostenuto solo da fonti secondarie: va controllato sulle fonti primarie del progetto "
                          "prima di presentarlo come fatto. " + str(c.get("note", ""))).strip()
             flagged += 1
+    claims[:] = [c for c in claims if not c.pop("_drop", False)]
     return flagged
 
 

@@ -592,3 +592,13 @@ def test_precise_gaps_survive():
     claims = [{"type": "documented_fact", "text": "Il prestito comunitario del 1993 fu di 8 000 milioni di ECU erogati all'Italia."},
               {"type": "missing", "text": "Mancano i dati sull'erogazione effettiva delle tranche del prestito comunitario all'Italia."}]
     assert drop_contradicted_missing(claims) == 0
+
+
+def test_secondary_order_claim_dropped():
+    from nexus.agents.workflow import prefer_primary
+
+    ev = [{"id": "E1", "kind": "passage", "text": "Ciampi", "source_class": "primary"},
+          {"id": "E17", "kind": "passage", "text": "Wikipedia", "source_class": "secondary"}]
+    claims = [{"type": "to_verify", "text": "Anche la Spagna svalutò prima di Italia e Regno Unito.", "evidence": ["E17"]},
+              {"type": "documented_fact", "text": "La lira sospese la partecipazione agli accordi.", "evidence": ["E1"]}]
+    assert prefer_primary(claims, ev) == 1 and len(claims) == 1
