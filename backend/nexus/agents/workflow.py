@@ -418,6 +418,51 @@ def _doc_month(e: dict) -> str | None:
     return f"{m.group(3)}-{_IT_MONTHS.index(m.group(2).lower()) + 1:02d}" if m else None
 
 
+_UPPER = re.compile(r"(?:non (?:superava|supera|superò|oltre|più di)|al (?:più|massimo)|meno di|inferiore a|fino a|entro)\s*(?:il |lo |la |l['’]|i |a )?[^\d]{0,15}$", re.I)
+_LOWER = re.compile(r"(?:(?<!non )oltre|(?<!non )più di|poco più di|superiore a|almeno|sopra)\s*(?:il |lo |la |l['’]|i |a )?[^\d]{0,15}$", re.I)
+
+
+def _bound(before: str) -> str | None:
+    """«non superava il mezzo punto» → max; «poco più di mezzo punto» → min. Serve a confrontare i qualificatori."""
+    if _UPPER.search(before):
+        return "max"
+    if _LOWER.search(before):
+        return "min"
+    return None
+
+
+def missing_from_frequency(claims: list[dict], evidence: list[dict], question: str) -> int:
+    """Se la domanda chiede che cosa manca e il rapporto ha meno di due lacune, aggiunge quella che i dati mostrano
+    da soli: le serie sono mensili o annuali, quindi i movimenti giorno per giorno non si ricostruiscono."""
+    if not re.search(r"manca|mancano|lacun|non (?:si )?sa", question or "", re.I):
+        return 0
+    claims[:] = [c for c in claims if not re.search(r"non (?:si riscontrano|risultano|emergono) (?:dati mancanti|lacune)", c.get("text", ""), re.I)]
+    if sum(c.get("type") == "missing" for c in claims) >= 2:
+        return 0
+    coarse = []
+    for e in evidence:
+        vals = [d for d, x in (((e.get("stats") or {}).get("window") or {}).get("values") or []) if x is not None]
+        if e.get("kind") != "series" or len(vals) < 3:
+            continue
+        try:
+            from datetime import date as _d
+            ds = sorted(_d.fromisoformat(str(d)[:10]) for d in vals)
+        except ValueError:
+            continue
+        gaps = sorted((b - a).days for a, b in zip(ds, ds[1:]))
+        step = gaps[len(gaps) // 2]
+        if step >= 25:
+            coarse.append((e.get("label", "serie"), "annuali" if step >= 300 else "trimestrali" if step >= 80 else "mensili"))
+    if not coarse:
+        return 0
+    names = ", ".join(f"{n} ({f})" for n, f in coarse[:3])
+    claims.append({"type": "missing", "text": f"Mancano dati giornalieri: le serie del progetto sono a frequenza più bassa ({names}), "
+                   "quindi i movimenti giorno per giorno, per esempio nelle settimane più acute della crisi, non si possono ricostruire.",
+                   "evidence": [e["id"] for e in evidence if e.get("kind") == "series"][:3], "support": "strong", "coverage": 1.0,
+                   "note": "Lacuna ricavata dalla frequenza delle serie raccolte."})
+    return 1
+
+
 def check_figures(claims: list[dict], evidence: list[dict]) -> int:
     """Confronta le cifre di ogni affermazione con le evidenze citate: valuta sbagliata («per dollaro» dove la fonte dice
     «per marco»), mese sbagliato (il valore della serie in quel mese è diverso) o cifra assente. Le affermazioni
@@ -472,6 +517,10 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                     qe = _quantities(et[max(0, epos - 120):epos + 20])
                     if qc and qe and not qc & qe:
                         problems.append(f"{fmt_num(v)}: nella fonte è {', '.join(sorted(qe))}, non {', '.join(sorted(qc))}")
+                    qa, qb = _bound(text[max(lo_c, pos - 40):pos]), _bound(et[max(0, epos - 40):epos])
+                    if qa and qb and qa != qb:
+                        problems.append(f"{fmt_num(v)}: la fonte dice «{'al più' if qb == 'max' else 'almeno'}», "
+                                        f"l'affermazione «{'al più' if qa == 'max' else 'più di'}»")
                     em = _month_near(et, epos, 80)
                     if _RELATIVE.search(et[max(0, epos - 90):epos]):
                         em = _doc_month(e) or em  # «venerdì scorso» in un discorso del 31 maggio: il mese è quello del documento
@@ -570,11 +619,13 @@ def check_event_dates(claims: list[dict], evidence: list[dict]) -> int:
                 if _EVENTS[kinds[0]].search(t) and _DAY_DATE.search(t):
                     elsewhere = True
             if at_date and kinds[0] not in at_date and elsewhere:
+                c["_drop"] = True  # contraddetta da una fonte del progetto: non resta nel rapporto
                 c["type"] = "to_verify"
                 c["note"] = (f"Data da controllare: nelle fonti il {day} {month} è legato a «{', '.join(sorted(at_date))}», "
                              f"non a «{kinds[0]}». " + str(c.get("note", ""))).strip()
                 flagged += 1
                 break
+    claims[:] = [c for c in claims if not c.pop("_drop", False)]
     return flagged
 
 
@@ -1216,6 +1267,7 @@ class Runner:
             secondary = prefer_primary(claims, evidence)
             wrong_figs = check_figures(claims, evidence)
             wrong_figs += check_event_dates(claims, evidence) + flag_anachronisms(claims)
+            gap_added = missing_from_frequency(claims, evidence, self.run.question)
             fix_italian(claims)
             twins += drop_meta_claims(claims)
         except Exception as exc:  # noqa: BLE001 - i controlli finali non devono far fallire la ricerca
@@ -1239,6 +1291,8 @@ class Runner:
                          "spostate tra quelle da verificare.")
         if contradicted:
             notes.append(f"{contradicted} «dati mancanti» tolti perché altre affermazioni del rapporto li documentano.")
+        if gap_added:
+            notes.append("Aggiunta la lacuna sui dati giornalieri: le serie raccolte hanno frequenza più bassa.")
         if notes:
             result["review"] = notes
             self.step("reviewer", status="executed", executor="local", summary=" ".join(notes), output={"notes": notes})
@@ -1322,8 +1376,8 @@ class Runner:
             if c.get("type") != "missing":
                 continue
             ct = set(terms(c["text"]))
-            if not ct:
-                continue
+            if not ct or _GRANULAR.search(c["text"]):
+                continue  # lacuna precisa (erogazioni, dati giornalieri): un documento sullo stesso tema non la colma
             hit = None
             for did, title in titles.items():  # il documento nominato dal «dato mancante» è nel progetto?
                 # Solo parole del titolo (niente numeri: «93», «1» rimandavano a documenti sbagliati) e quasi tutte presenti.

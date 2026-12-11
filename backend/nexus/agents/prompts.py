@@ -67,6 +67,10 @@ nessuna evidenza (né le righe delle tabelle) lo contenga, e scrivi con precisio
 periodo o paese), non una formula generica. Ogni citazione deve sostenere la frase a cui è attaccata: niente blocchi di
 citazioni.
 Per un articolo di un trattato o di una legge cita l'evidenza che ne riporta il testo, non un atto successivo che lo richiama.
+Se la domanda chiede impegni, condizioni o obiettivi e un'evidenza li elenca con cifre per anno (es. fabbisogno, avanzo
+primario, debito, privatizzazioni, crescita di M2), riportali tutti in un'affermazione documentata con quelle cifre.
+Per le date degli eventi chiave usa la fonte primaria (es. una relazione ufficiale) e non un'enciclopedia; se la fonte
+primaria data un evento, quel fatto va nel rapporto come documentato.
 Aggiungi nel campo "notes" un abstract di 3-5 frasi e i limiti principali.
 Puoi proporre relazioni per il Knowledge Graph SOLO tra entità elencate, nel campo
 "proposed_relations": [{"source": "nome entità", "target": "nome entità", "relation_type": "caused|influenced|contemporary_of|related_to|financed|involved_in|replaced|preceded", "evidence": ["E1"], "rationale": "..."}].\n""" + CLAIM_FORMAT,
