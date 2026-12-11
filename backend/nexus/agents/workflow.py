@@ -469,6 +469,10 @@ _OFF_TOPIC = re.compile(r"nessun (?:documento|passaggio)|non riguard|non tratt|n
                         r"esula|fuori (?:dal|tema)", re.I)
 
 
+_GRANULAR = re.compile(r"giornalier|quotidian|settimanal|per giorno|giorno per giorno|erogazion|tranche|rat[ae] del prestito|"
+                       r"rimbors|rispetto degli impegni|verifica (?:del|dell)|interventi (?:della|sui)", re.I)
+
+
 def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = None) -> int:
     """Toglie i «dati mancanti» che il rapporto stesso smentisce: un'altra affermazione o una serie raccolta li documenta,
     oppure la tappa dice solo che un documento non riguarda la domanda (non è un dato che manca)."""
@@ -485,6 +489,9 @@ def drop_contradicted_missing(claims: list[dict], evidence: list[dict] | None = 
             text = c.get("text", "")
             ct = set(terms(text)) - _NEG
             covered = len(ct & union) / len(ct) if ct else 0.0
+            if _GRANULAR.search(text) and not _OFF_TOPIC.search(text):
+                out.append(c)  # lacuna precisa (dati giornalieri, erogazione, rimborso): le cifre annuali non la colmano
+                continue
             if (_OFF_TOPIC.search(text) and c.get("stage")) or (len(ct) >= 2 and (
                     any(len(ct & f) >= max(2, int(len(ct) * 0.5 + 0.5)) for f in facts)
                     or (covered >= 0.7 and len(ct & union) >= 3)

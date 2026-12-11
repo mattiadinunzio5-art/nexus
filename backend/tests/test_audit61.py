@@ -584,3 +584,11 @@ def test_quantity_in_own_clause_ue_acronym_and_fixes():
     x = [{"text": "L'uscita dall'EMC sarebbe stata una riallineamento generale."}]
     fix_italian(x)
     assert "SME" in x[0]["text"] and "un riallineamento" in x[0]["text"]
+
+
+def test_precise_gaps_survive():
+    from nexus.agents.workflow import drop_contradicted_missing
+
+    claims = [{"type": "documented_fact", "text": "Il prestito comunitario del 1993 fu di 8 000 milioni di ECU erogati all'Italia."},
+              {"type": "missing", "text": "Mancano i dati sull'erogazione effettiva delle tranche del prestito comunitario all'Italia."}]
+    assert drop_contradicted_missing(claims) == 0
