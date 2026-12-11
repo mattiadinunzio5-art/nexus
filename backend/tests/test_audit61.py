@@ -618,3 +618,20 @@ def test_relative_date_weak_facts_and_italian():
     fix_italian(x)
     t = x[0]["text"]
     assert "759,7" in t and "lira-marco" in t and "per la sterlina" in t and "1969/88" in t and "(AEC)" in t
+
+
+def test_final_round_checks():
+    from nexus.agents.workflow import check_event_dates, check_figures, missing_from_frequency
+
+    ev = [{"id": "E1", "kind": "passage", "text": "La riduzione dei tassi tedeschi non superava il mezzo punto, 0,5 punti."}]
+    c = {"type": "interpretation", "text": "La Germania ridusse i tassi di poco più di 0,5 punti.", "evidence": ["E1"]}
+    assert check_figures([c], ev) == 1
+    ev2 = [{"id": "E1", "kind": "passage", "text": "Il 13 settembre 1992 fu deciso il riallineamento della lira. "
+            "Il 17 settembre l'Italia sospese la partecipazione della lira agli accordi di cambio."}]
+    claims = [{"type": "documented_fact", "text": "Il 13 settembre 1992 la lira lasciò gli accordi di cambio.", "evidence": ["E1"]}]
+    assert check_event_dates(claims, ev2) == 1 and claims == []
+    s = [{"id": "E30", "kind": "series", "label": "Cambio lira/marco",
+          "stats": {"window": {"values": [["1992-07-01", 760], ["1992-08-01", 765], ["1992-09-01", 800], ["1992-10-01", 850]]}}}]
+    cl = [{"type": "interpretation", "text": "Non si riscontrano dati mancanti di rilievo."}]
+    assert missing_from_frequency(cl, s, "Che cosa manca per ricostruire la crisi?") == 1
+    assert len(cl) == 1 and cl[0]["type"] == "missing" and "mensili" in cl[0]["text"]
