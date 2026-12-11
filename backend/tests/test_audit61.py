@@ -602,3 +602,19 @@ def test_secondary_order_claim_dropped():
     claims = [{"type": "to_verify", "text": "Anche la Spagna svalutò prima di Italia e Regno Unito.", "evidence": ["E17"]},
               {"type": "documented_fact", "text": "La lira sospese la partecipazione agli accordi.", "evidence": ["E1"]}]
     assert prefer_primary(claims, ev) == 1 and len(claims) == 1
+
+
+def test_relative_date_weak_facts_and_italian():
+    from nexus.agents.workflow import check_figures, fix_italian, prefer_primary
+
+    ev = [{"id": "E3", "kind": "passage", "label": "Banca d'Italia, Considerazioni finali, 31 maggio 1993",
+           "text": "Il cambio è rimasto vicino a 1.000 lire fino ad aprile; venerdì scorso era a 922 lire per marco."}]
+    c = {"type": "documented_fact", "text": "Il cambio si stabilizzò a 922 lire per marco verso la fine di aprile 1993.", "evidence": ["E3"]}
+    assert check_figures([c], ev) == 1
+    w = {"type": "documented_fact", "support": "weak", "text": "Tensioni in Europa.", "evidence": ["E3"]}
+    prefer_primary([w], ev)
+    assert w["type"] == "to_verify"
+    x = [{"text": "Uscire dal Meccanismo di Cambio (SME), cambio lira‑marca a 759.7, DM 2,95 per lo sterlina, regolamento 1969/88."}]
+    fix_italian(x)
+    t = x[0]["text"]
+    assert "759,7" in t and "lira-marco" in t and "per la sterlina" in t and "1969/88" in t and "(AEC)" in t
