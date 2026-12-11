@@ -204,8 +204,13 @@ def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
             c["_drop"] = True  # «svalutò prima di Italia e Regno Unito» da un'enciclopedia, contro le fonti primarie: si toglie
             flagged += 1
             continue
+        if c.get("type") == "documented_fact" and c.get("support") == "weak":
+            c["type"] = "to_verify"
+            c["note"] = ("Fatto con supporto debole nelle fonti: da controllare. " + str(c.get("note", ""))).strip()
+            flagged += 1
+            continue
         if (secondary_only and c.get("type") in ("documented_fact", "estimate", "interpretation")
-                and (_SPECIFIC.search(c.get("text", "")) or _RANKING.search(c.get("text", "")))):
+                and (c.get("type") == "documented_fact" or _SPECIFIC.search(c.get("text", "")) or _RANKING.search(c.get("text", "")))):
             c["type"] = "to_verify"
             c["note"] = ("Dato puntuale sostenuto solo da fonti secondarie: va controllato sulle fonti primarie del progetto "
                          "prima di presentarlo come fatto. " + str(c.get("note", ""))).strip()
@@ -401,6 +406,18 @@ def _is_range(text: str, pos: int) -> bool:
     return len(_BARE_MON.findall(near)) + len(_MON.findall(near)) >= 2 and bool(re.search(r"[–-]|\btra\b|\bfra\b|\bda\b.*\ba\b", near))
 
 
+_RELATIVE = re.compile(r"(?:lunedì|martedì|mercoledì|giovedì|venerdì|sabato|domenica|settimana|mese) scors[oa]|\bieri\b|"
+                       r"nei giorni scorsi|in questi giorni|recentemente", re.I)
+_IT_MONTHS = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"]
+
+
+def _doc_month(e: dict) -> str | None:
+    """Anno e mese del documento da cui viene il passaggio, letti dal titolo («Considerazioni finali, 31 maggio 1993»)."""
+    m = re.search(r"\b(\d{1,2})\s+(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)"
+                  r"\s+(1[6-9]\d\d|20\d\d)", f"{e.get('label', '')} {e.get('source', '')}", re.I)
+    return f"{m.group(3)}-{_IT_MONTHS.index(m.group(2).lower()) + 1:02d}" if m else None
+
+
 def check_figures(claims: list[dict], evidence: list[dict]) -> int:
     """Confronta le cifre di ogni affermazione con le evidenze citate: valuta sbagliata («per dollaro» dove la fonte dice
     «per marco»), mese sbagliato (il valore della serie in quel mese è diverso) o cifra assente. Le affermazioni
@@ -456,6 +473,8 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                     if qc and qe and not qc & qe:
                         problems.append(f"{fmt_num(v)}: nella fonte è {', '.join(sorted(qe))}, non {', '.join(sorted(qc))}")
                     em = _month_near(et, epos, 80)
+                    if _RELATIVE.search(et[max(0, epos - 90):epos]):
+                        em = _doc_month(e) or em  # «venerdì scorso» in un discorso del 31 maggio: il mese è quello del documento
                     if month and em and not _same_month(month, em):
                         problems.append(f"{fmt_num(v)}: nella fonte il valore è riferito a {em}, non a {month}")
                     break
@@ -607,6 +626,12 @@ def fix_italian(claims: list[dict]) -> None:
         for a, b in _WORDS_IT.items():
             t = re.sub(rf"\b{a}\b", b, t)
         t = re.sub(r"\bEMC\b", "SME", t)  # sigla inesistente per gli Accordi europei di cambio
+        t = re.sub(r"[Mm]eccanismo di [Cc]ambio \((?:SME|ERM)\)", "meccanismo di cambio dello SME (AEC)", t)
+        t = re.sub(r"\blira[‑-]marca\b", "lira-marco", t)
+        t = re.sub(r"\b(per|dello|allo|dallo) sterlina\b", lambda m: {"per": "per la", "dello": "della", "allo": "alla", "dallo": "dalla"}[m.group(1)] + " sterlina", t)
+        t = re.sub(r"\blo sterlina\b", "la sterlina", t)
+        t = re.sub(r"\briferì a\b", "fece riferimento a", t)
+        t = re.sub(r"(?<![\d./])(\d{1,4})\.(\d{1,2})(?![\d./])", r"\1,\2", t)  # decimali all'italiana: 759.7 → 759,7
         t = re.sub(r"\b([Uu])na (?=riallineamento|accordo|prestito|meccanismo|regolamento)", lambda m: m.group(1) + "n ", t)
         c["text"] = t
         c["text"] = re.sub(r"\b([Nn]el|[Dd]el|[Aa]l|[Dd]al|[Ss]ul) (?=[aeiouAEIOU])",
