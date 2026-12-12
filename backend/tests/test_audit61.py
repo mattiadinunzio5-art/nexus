@@ -391,7 +391,7 @@ def test_bare_month_space_thousands_italian_and_off_topic_missing():
           {"type": "missing", "text": "I dati sul movimento del cambio lira-marco non sono presenti.", "evidence": []},
           {"type": "missing", "text": "Nessun documento della tappa riguarda la crisi del 1992.", "stage": "1988", "evidence": []},
           {"type": "missing", "text": "Mancano i verbali del Comitato dei governatori.", "evidence": []}]
-    assert check_figures(cl, ev) == 1 and "04" in cl[0]["note"]
+    assert check_figures(cl, ev) == 1 and "aprile" in cl[0]["note"]
     fix_italian(cl)
     assert cl[1]["text"].startswith("Nell'ottobre")
     assert drop_contradicted_missing(cl, ev) == 2 and cl[-1]["text"].startswith("Mancano i verbali")

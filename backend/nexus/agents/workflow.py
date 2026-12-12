@@ -27,6 +27,7 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import dates as dt
 from . import semantics as sem
 from ..core.config import Settings
 from ..database.base import utcnow
@@ -350,7 +351,7 @@ def _own_month(text: str, pos: int) -> str | None:
     """Il mese della cifra, cercato solo tra la cifra precedente e la successiva: in «10,5% nel maggio 1993 e 8% alla fine
     del 1993» il mese di maggio non appartiene all'8."""
     lo, hi = _own_span(text, pos)
-    return _month_near(text[lo:hi], pos - lo)
+    return _month_near(text[lo:hi], pos - lo, max(45, min(hi - lo, 70)))  # «1.000 lire per marco entro la seconda metà di novembre»
 
 
 def _own_span(text: str, pos: int) -> tuple[int, int]:
@@ -439,15 +440,29 @@ def missing_from_frequency(claims: list[dict], evidence: list[dict], question: s
     return 1
 
 
-def check_figures(claims: list[dict], evidence: list[dict]) -> int:
+def _source_month(text: str, pos: int) -> str | None:
+    """Mese di una cifra nella fonte: quello della sua proposizione, anche se lontano («Da allora, fino agli inizi di
+    aprile, … il cambio è giunto a sfiorare quota 1.000»); altrimenti il mese più vicino entro 80 caratteri."""
+    s0, s1 = dt.sentence_bounds(text, pos)
+    sent = text[s0:s1]
+    lo, hi = _own_span(sent, pos - s0)
+    return _month_near(sent[lo:hi], pos - s0 - lo, max(45, hi - lo)) or _month_near(text, pos, 80)
+
+
+def check_figures(claims: list[dict], evidence: list[dict], removed: list[str] | None = None) -> int:
     """Confronta le cifre di ogni affermazione con le evidenze citate: valuta sbagliata («per dollaro» dove la fonte dice
     «per marco»), mese sbagliato (il valore della serie in quel mese è diverso) o cifra assente. Le affermazioni
-    discordanti diventano «da verificare» con il motivo: l'AI può confondere colonne vicine di una tabella."""
+    discordanti diventano «da verificare» con il motivo: l'AI può confondere colonne vicine di una tabella.
+    Una cifra che una fonte primaria riferisce a un altro mese, e che nessuna fonte citata riferisce al mese
+    dell'affermazione, è una data smentita: l'affermazione si toglie (anche se era già «da verificare») e il motivo
+    finisce in «removed»."""
     ev = {e["id"]: e for e in evidence}
     flagged = 0
     for c in claims:
-        if c.get("type") not in ("documented_fact", "estimate", "interpretation"):
+        if c.get("type") not in ("documented_fact", "estimate", "interpretation", "to_verify"):
             continue
+        only_dates = c["type"] == "to_verify"  # già da verificare: resta da decidere solo se la fonte primaria la smentisce
+        wrong_dates: list[str] = []
         cited = [ev[i] for i in c.get("evidence", []) if i in ev]
         text = c.get("text", "")
         problems = []
@@ -460,6 +475,7 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
             months_in_claim = _claim_months(text)
             found = False
             readings: list[list] = []
+            month_hits: list[tuple[bool, str, bool]] = []  # (concorda, mese nella fonte, fonte primaria)
             for e in cited:
                 if e["kind"] == "series":
                     vals = ((e.get("stats") or {}).get("window") or {}).get("values") or []
@@ -494,16 +510,28 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                         if abs(w2 - v) <= max(abs(v) * 0.001, 0.0001):
                             readings.append(sem.compare_figure(text, pos, cpos, et, epos2, [p for _, p in _figures(et)], fmt_num(v),
                                                                e.get("label", ""), same_currency=not (cc and ce) or cc == ce))
-                    em = _month_near(et, epos, 80)
-                    if _RELATIVE.search(et[max(0, epos - 90):epos]):
-                        em = _doc_month(e) or em  # «venerdì scorso» in un discorso del 31 maggio: il mese è quello del documento
-                    if month and em and not _same_month(month, em):
-                        problems.append(f"{fmt_num(v)}: nella fonte il valore è riferito a {em}, non a {month}")
+                            em = _source_month(et, epos2)
+                            if _RELATIVE.search(et[max(0, epos2 - 90):epos2]):
+                                em = _doc_month(e) or em  # «venerdì scorso» in un discorso del 31 maggio: il mese è del documento
+                            if month and em:
+                                month_hits.append((_same_month(month, em), em, e.get("source_class") == "primary"))
                     break
             if readings and all(readings):  # nessun punto della fonte dà alla cifra lo stesso significato
                 semantic += min(readings, key=len)
+            if month_hits and not any(ok for ok, _, _ in month_hits):
+                em = next((m for ok, m, prim in month_hits if prim), month_hits[0][1])
+                msg = f"{fmt_num(v)}: nella fonte il valore è riferito a {dt.month_label(em)}, non a {dt.month_label(month)}"
+                (wrong_dates if any(prim for _, _, prim in month_hits) else problems).append(msg)
             if not found and month and len(month) == 7 and not _APPROX.search(text[:pos]) and not _passage_has(evidence, v, month):
                 problems.append(f"{fmt_num(v)} ({month}) non si trova nelle evidenze citate")
+        if wrong_dates:  # data smentita da una fonte primaria: si toglie, non si lascia «da verificare»
+            c["_drop"] = True
+            if removed is not None:
+                removed.append(f"«{text[:160]}{'…' if len(text) > 160 else ''}» — " + "; ".join(dict.fromkeys(wrong_dates)))
+            flagged += 1
+            continue
+        if only_dates:
+            continue
         bad = [i.text for i in semantic if i.kind == "contradiction"]
         unsure = [i.text for i in semantic if i.kind == "uncertain"]
         if bad or unsure:  # un significato contraddetto o incerto non resta tra i fatti; cifre e testo non si toccano
@@ -515,6 +543,7 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
             c["type"] = "to_verify"
             c["note"] = ("Cifre da controllare: " + "; ".join(dict.fromkeys(problems)) + ". " + str(c.get("note", ""))).strip()
         flagged += bool(problems or bad or unsure)
+    claims[:] = [c for c in claims if not c.pop("_drop", False)]
     return flagged
 
 
@@ -569,44 +598,35 @@ _WORDS_IT = {"devalorizzazione": "svalutazione", "devalutazione": "svalutazione"
              "devalutata": "svalutata", "devalutato": "svalutato", "realineazione": "riallineamento",
              "realineamento": "riallineamento"}
 
-_DAY_DATE = re.compile(r"\b([0-3]?\d)\s+(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)"
-                       r"(?:\s+(1[6-9]\d\d|20\d\d))?", re.I)
-_EVENTS = {"uscita": re.compile(r"sospe[snz]|uscit|esclus|abbandon|fluttua|lasciò|lascia(?:re|to) (?:lo|gli)", re.I),
-           "riallineamento": re.compile(r"riallinea|realign|svalut|nuov[ae] parit", re.I)}
+_DAY_DATE = dt.DAY_DATE
+_EVENTS = dt.EVENTS
 
 
-def check_event_dates(claims: list[dict], evidence: list[dict]) -> int:
+def check_event_dates(claims: list[dict], evidence: list[dict], removed: list[str] | None = None) -> int:
     """Data giusta, evento sbagliato: «il 13 settembre la lira uscì dallo SME» quando le fonti legano il 13 al
-    riallineamento e l'uscita a un altro giorno. Si guarda solo il contesto della data nelle fonti."""
-    passages = [e.get("text", "") for e in evidence if e.get("kind") == "passage"]
+    riallineamento e l'uscita a un altro giorno. Ogni evento della frase si abbina alla sua data (la più vicina, senza
+    «pochi giorni dopo» in mezzo), quindi anche le frasi che mescolano due eventi vengono controllate evento per evento.
+    Smentita da una fonte primaria → tolta (anche se era «da verificare») con il motivo in «removed»; smentita solo da
+    fonti secondarie → «da verificare»."""
+    timeline = dt.source_timeline(evidence)
     flagged = 0
     for c in claims:
-        if c.get("type") not in ("documented_fact", "estimate", "interpretation"):
+        if c.get("type") not in ("documented_fact", "estimate", "interpretation", "to_verify"):
             continue
         text = c.get("text", "")
-        for m in _DAY_DATE.finditer(text):
-            after = text[m.end():m.end() + 120]
-            kinds = [k for k, rx in _EVENTS.items() if rx.search(after)]
-            if len(kinds) != 1:
-                continue
-            day, month = int(m.group(1)), m.group(2).lower()
-            at_date, elsewhere = set(), False
-            date_rx = re.compile(rf"\b{day}\s+{month}", re.I)
-            for t in passages:
-                for d in date_rx.finditer(t):
-                    lo = max(t.rfind(". ", 0, d.start()), t.rfind("\n", 0, d.start()), d.start() - 200) + 1
-                    hi = min(x for x in (t.find(". ", d.end()), t.find("\n", d.end()), d.end() + 200, len(t)) if x >= 0)
-                    ctx = t[lo:hi]  # la frase della data: la frase dopo può parlare di un altro giorno
-                    at_date |= {k for k, rx in _EVENTS.items() if rx.search(ctx)}
-                if _EVENTS[kinds[0]].search(t) and _DAY_DATE.search(t):
-                    elsewhere = True
-            if at_date and kinds[0] not in at_date and elsewhere:
-                c["_drop"] = True  # contraddetta da una fonte del progetto: non resta nel rapporto
-                c["type"] = "to_verify"
-                c["note"] = (f"Data da controllare: nelle fonti il {day} {month} è legato a «{', '.join(sorted(at_date))}», "
-                             f"non a «{kinds[0]}». " + str(c.get("note", ""))).strip()
-                flagged += 1
-                break
+        verdict = dt.contradicted(text, timeline)
+        if not verdict:
+            continue
+        primary, msg = verdict
+        flagged += 1
+        if primary:
+            c["_drop"] = True  # contraddetta da una fonte primaria del progetto: non resta nel rapporto
+            c["type"], c["note"] = "to_verify", (f"Data smentita: {msg}. " + str(c.get("note", ""))).strip()
+            if removed is not None:
+                removed.append(f"«{text[:160]}{'…' if len(text) > 160 else ''}» — {msg}")
+        elif c["type"] != "to_verify":
+            c["type"] = "to_verify"
+            c["note"] = (f"Data da controllare: {msg}. " + str(c.get("note", ""))).strip()
     claims[:] = [c for c in claims if not c.pop("_drop", False)]
     return flagged
 
@@ -1247,8 +1267,10 @@ class Runner:
             recheck = self._recheck_missing(claims, evidence)
             twins = dedupe_claims(claims)
             secondary = prefer_primary(claims, evidence)
-            wrong_figs = check_figures(claims, evidence)
-            wrong_figs += check_event_dates(claims, evidence) + flag_anachronisms(claims)
+            dt.resolve_relative_dates(claims, evidence)  # «venerdì scorso» → data del documento, prima di confrontare i mesi
+            removed: list[str] = []
+            wrong_figs = check_figures(claims, evidence, removed)
+            wrong_figs += check_event_dates(claims, evidence, removed) + flag_anachronisms(claims)
             gap_added = missing_from_frequency(claims, evidence, self.run.question)
             fix_italian(claims)
             twins += drop_meta_claims(claims)
@@ -1271,6 +1293,8 @@ class Runner:
         if wrong_figs:
             notes.append(f"{wrong_figs} affermazioni con cifre che non corrispondono alle evidenze citate (valuta, mese o valore) "
                          "spostate tra quelle da verificare.")
+        if removed:
+            notes.append(f"{len(removed)} affermazioni tolte perché le fonti primarie ne smentiscono la data: " + " | ".join(removed))
         if contradicted:
             notes.append(f"{contradicted} «dati mancanti» tolti perché altre affermazioni del rapporto li documentano.")
         if gap_added:
