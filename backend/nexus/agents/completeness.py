@@ -1,0 +1,276 @@
+"""Controlli di completezza e di attribuzione del rapporto della War Room.
+
+- Fatti chiave delle fonti primarie (date degli eventi, cifre degli impegni) che il rapporto non riporta: si aggiungono
+  citando la fonte alla lettera, senza farli riscrivere all'AI.
+- Parole attribuite al paese sbagliato: «il governo italiano ammise…» quando l'unica fonte è un dibattito britannico.
+- Frasi in inglese, glossario delle sigle, dati mancanti che i dati stessi mostrano.
+"""
+from __future__ import annotations
+
+import re
+
+from . import dates as dt
+
+# --- Paese di una fonte -------------------------------------------------------------------------------------------
+
+_COUNTRY = [
+    ("Regno Unito", re.compile(r"hansard|house of (?:commons|lords)|camera dei (?:comuni|lord)|parliament\.uk|"
+                               r"bank of england|hm treasury|\bwestminster\b|uk parliament", re.I)),
+    ("Italia", re.compile(r"banca d['’]italia|camera dei deputati|senato della repubblica|gazzetta ufficiale|\bistat\b|"
+                          r"ministero del tesoro|consiglio dei ministri|presidenza del consiglio", re.I)),
+    ("Germania", re.compile(r"bundesbank|bundestag|bundesrat", re.I)),
+    ("Francia", re.compile(r"banque de france|assemblée nationale|journal officiel de la république", re.I)),
+    ("Stati Uniti", re.compile(r"federal reserve|\bfred\b|u\.s\. (?:congress|treasury)|congressional record", re.I)),
+    ("Comunità europea", re.compile(r"eur-lex|gazzetta ufficiale delle comunità|consiglio delle comunità|commissione delle comunità|"
+                                    r"\b\d{2}/\d{1,4}/cee\b|official journal of the european", re.I)),
+]
+
+
+def source_country(e: dict) -> str:
+    """Paese o istituzione di una fonte, dal titolo e dall'ente («Camera dei Comuni» → Regno Unito). Vuoto se non si sa.
+    La Gazzetta ufficiale delle Comunità va prima di quella italiana."""
+    hay = f"{e.get('label', '')} {e.get('doc_title', '')} {e.get('source', '')}"
+    if _COUNTRY[-1][1].search(hay):
+        return "Comunità europea"
+    return next((name for name, rx in _COUNTRY if rx.search(hay)), "")
+
+
+_IT_ACTOR = re.compile(r"\b(?:il\s+)?governo(?:\s+italiano)?\b|\bl['’]Italia\b|\bRoma\b|\bil\s+Tesoro\b|"
+                       r"\bautorità italiane\b|\bministro (?:del Tesoro|delle Finanze)\b", re.I)
+_SAYS = re.compile(r"\b(?:ammi(?:se|sero|ttere)|riconobbe|dichiar[òa]|afferm[òa]|sostenne|intendeva|intende|annunci[òa]|"
+                   r"promise|decise|voleva|si impegn[òa]|disse|ha ammesso|ha dichiarato|ha riconosciuto)\b", re.I)
+
+
+def flag_misattribution(claims: list[dict], evidence: list[dict]) -> int:
+    """«Il governo (italiano) ammise / intendeva…» con fonti tutte di un altro paese (es. un dibattito alla Camera dei
+    Comuni): attribuzione da controllare. Un deputato britannico che critica il proprio governo non è il governo italiano."""
+    country = {e["id"]: source_country(e) for e in evidence if e.get("kind") == "passage"}
+    flagged = 0
+    for c in claims:
+        if c.get("type") not in ("documented_fact", "estimate", "interpretation"):
+            continue
+        text = c.get("text", "")
+        actor = _IT_ACTOR.search(text)
+        if not actor or not _SAYS.search(text):
+            continue
+        if re.search(r"britannic|inglese|regno unito|londra|major|lamont", text, re.I):
+            continue  # la frase dice già di quale governo si tratta
+        cited = [country.get(i) for i in c.get("evidence", []) if i in country]
+        # Gli atti comunitari parlano degli impegni dell'Italia: non sono «un altro paese».
+        foreign = {k for k in cited if k and k not in ("Italia", "Comunità europea")}
+        if cited and all(k in foreign for k in cited):
+            who = ", ".join(sorted(foreign))
+            c["type"] = "to_verify"
+            c["note"] = (f"Attribuzione da controllare: la frase parla del governo o dell'Italia, ma le fonti citate sono "
+                         f"di un altro paese ({who}). Chi parla nella fonte? " + str(c.get("note", ""))).strip()
+            flagged += 1
+    return flagged
+
+
+# --- Fatti chiave delle fonti primarie ----------------------------------------------------------------------------
+
+_KEY_EVENT_Q = re.compile(r"usc|sospe|abbandon|SME|AEC|ERM|accordi di cambio|svalut|riallinea|cambio", re.I)
+_COMMIT_Q = re.compile(r"impegn|condizion|obiettiv|programma|prestito|risanament|vincol", re.I)
+_COMMIT_WORDS = re.compile(r"fabbisogno|avanzo|disavanzo|saldo primario|debito|privatizzaz|aggregat[oi] monetari|\bM2\b|"
+                           r"inflazion|spesa|entrate|obiettiv", re.I)
+_NUM = re.compile(r"(?<![\w/,.])\d{1,3}(?:[. ]\d{3})*(?:,\d+)?(?![\w/])")
+
+
+def _spaces(t: str) -> str:
+    return re.sub(r"[\u202f\u00a0\u2009]", " ", t)
+
+
+def _norm(n: str) -> str:
+    return re.sub(r"[. ]", "", n)
+MAX_KEY_FACTS = 4
+
+
+def _quote(e: dict, sent: str, limit: int = 420) -> str:
+    sent = re.sub(r"\s+", " ", sent).strip()
+    if len(sent) > limit:
+        sent = sent[:limit - 3].rsplit(" ", 1)[0] + "…"
+    where = (e.get("doc_title") or e.get("label") or "la fonte primaria").strip()
+    return f"Secondo {where}: «{sent}»"
+
+
+def _reported(claims: list[dict], day: int, month: str, kind: str) -> bool:
+    """Un fatto documentato del rapporto nomina già quel giorno e quell'evento."""
+    day_rx = re.compile(rf"\b{day}\s+{month}", re.I)
+    return any(c.get("type") == "documented_fact" and day_rx.search(c.get("text", "")) and dt.EVENTS[kind].search(c.get("text", ""))
+               for c in claims)
+
+
+def _dated_events(text: str) -> list[tuple[str, list[tuple[int, str, str]]]]:
+    """(brano da citare, [(giorno, mese, evento)]): le frasi che legano una data a un evento, e anche quelle in cui
+    l'evento arriva una o due frasi dopo la data senza «pochi giorni dopo» in mezzo («… nella giornata del 16 settembre …
+    La sterlina abbandonava gli Accordi di cambio; analoga decisione veniva presa per la lira»)."""
+    sents = [s for _, s in dt._sentences(text or "")]
+    out = []
+    for i, sent in enumerate(sents):
+        pairs = dt.event_pairs(sent)
+        if pairs:
+            out.append((sent, pairs))
+            continue
+        if dt.DAY_DATE.search(sent) or not dt.EVENTS["uscita"].search(sent):
+            continue
+        for j in range(i - 1, max(-1, i - 3), -1):
+            dates = list(dt.DAY_DATE.finditer(sents[j]))
+            if dates:
+                between = " ".join(sents[j:i + 1])
+                if not dt._SHIFT.search(" ".join(sents[j + 1:i + 1]) + " " + sents[j][dates[-1].end():]):
+                    d = dates[-1]
+                    out.append((between, [(int(d.group(1)), d.group(2).lower(), "uscita")]))
+                break
+            if dt.EVENTS["uscita"].search(sents[j]):
+                break
+    return out
+
+
+def add_primary_key_facts(claims: list[dict], evidence: list[dict], question: str) -> int:
+    """Se una fonte primaria lega una data a un evento chiave della domanda (uscita, sospensione, riallineamento) o elenca
+    gli impegni con le cifre, e il rapporto non li riporta come fatto documentato, si aggiunge la frase della fonte
+    citata alla lettera. Le cifre e le date restano quelle del documento: l'AI non le riscrive."""
+    primaries = [e for e in evidence if e.get("kind") == "passage" and e.get("source_class") == "primary"]
+    if not primaries:
+        return 0
+    added = 0
+    seen: set[str] = set()
+    reported = {_norm(n) for c in claims if c.get("type") == "documented_fact" for n in _NUM.findall(_spaces(c.get("text", "")))}
+    if _KEY_EVENT_Q.search(question or ""):
+        for e in primaries:
+            for quote, pairs in _dated_events(e.get("text", "")):
+                if quote in seen or all(_reported(claims, d, m, k) for d, m, k in pairs):
+                    continue
+                if added >= MAX_KEY_FACTS:
+                    break
+                seen.add(quote)
+                claims.append({"type": "documented_fact", "support": "strong", "evidence": [e["id"]], "text": _quote(e, quote, 650),
+                               "note": "Fatto chiave della fonte primaria aggiunto in automatico: il rapporto non lo riportava."})
+                added += 1
+    if _COMMIT_Q.search(question or ""):
+        for e in primaries:
+            for _, sent in dt._sentences(_spaces(e.get("text", ""))):
+                nums = {_norm(n) for n in _NUM.findall(sent) if not re.fullmatch(r"1[89]\d\d|20\d\d", n)}
+                if len(nums) < 3 or not _COMMIT_WORDS.search(sent) or sent in seen:
+                    continue
+                if len(nums & reported) >= 0.8 * len(nums):
+                    continue  # il rapporto riporta già quasi tutte queste cifre
+                if added >= MAX_KEY_FACTS:
+                    break
+                seen.add(sent)
+                claims.append({"type": "documented_fact", "support": "strong", "evidence": [e["id"]], "text": _quote(e, sent, 800),
+                               "note": "Impegni con le cifre della fonte primaria, riportati alla lettera: il rapporto non li conteneva."})
+                reported |= nums
+                added += 1
+    return added
+
+
+# --- Dati mancanti -------------------------------------------------------------------------------------------------
+
+_NOT_REPORTED = re.compile(r"non (?:sono |vengono |è )?(?:riportat|disponibil|present|fornit|indicat)|mancano i valori", re.I)
+_SERIES_TOPIC = re.compile(r"tass[oi] di cambio|\bcambio\b|tass[oi] ufficial|tass[oi] d['’]interesse|quotazion", re.I)
+
+
+def drop_false_series_gaps(claims: list[dict], evidence: list[dict]) -> int:
+    """«I valori del tasso di cambio non sono riportati» quando una serie del cambio è tra le evidenze: falso."""
+    series = " ".join(e.get("label", "") for e in evidence if e.get("kind") == "series")
+    if not series:
+        return 0
+    keep = []
+    for c in claims:
+        t = c.get("text", "")
+        topic = _SERIES_TOPIC.search(t)
+        if (c.get("type") == "missing" and _NOT_REPORTED.search(t) and topic
+                and not re.search(r"giornalier|quotidian|settimanal|infragiornalier", t, re.I)
+                and re.search(r"cambio|lira|marco|dollar|ecu" if "cambio" in topic.group(0).lower() or "quotaz" in topic.group(0).lower()
+                              else r"tass|sconto|interess", series, re.I)):
+            continue
+        keep.append(c)
+    removed = len(claims) - len(keep)
+    claims[:] = keep
+    return removed
+
+
+def add_evidence_gaps(claims: list[dict], evidence: list[dict]) -> int:
+    """Lacune che i dati mostrano da soli: un prestito senza alcun documento sulla sua erogazione effettiva."""
+    passages = " ".join(e.get("text", "") for e in evidence if e.get("kind") == "passage")
+    missing = " ".join(c.get("text", "") for c in claims if c.get("type") == "missing")
+    added = 0
+    # «operazioni di erogazione» in un regolamento descrive il meccanismo, non dice che il prestito è stato versato
+    if re.search(r"\bprestit", passages, re.I) and not re.search(r"erogat[aoei]\b|versat[aoei]\b|tranche|prima rata|seconda rata", passages, re.I) \
+            and not re.search(r"erogaz|tranche|versament", missing, re.I):
+        claims.append({"type": "missing", "evidence": [], "text": "Mancano documenti sull'erogazione effettiva del prestito: date e importi "
+                       "delle tranche versate non compaiono nelle fonti raccolte.",
+                       "note": "Lacuna rilevata in automatico: nessuna fonte del progetto parla di erogazione o di tranche."})
+        added += 1
+    return added
+
+
+# --- Lingua --------------------------------------------------------------------------------------------------------
+
+_EN = {"the", "of", "and", "was", "were", "its", "is", "to", "which", "from", "with", "by", "that", "this", "has", "had",
+       "on", "as", "are", "be", "been", "into", "after", "their", "inferred", "suspended", "membership"}
+_IT = {"il", "lo", "la", "di", "del", "della", "dei", "e", "che", "per", "con", "da", "nel", "nella", "fu", "è", "le",
+       "gli", "un", "una", "dal", "alla", "al", "sono", "non", "si"}
+
+
+def is_english(text: str) -> bool:
+    words = re.findall(r"[a-zà-ù']+", (text or "").lower())
+    if len(words) < 5:
+        return False
+    en = sum(w in _EN for w in words)
+    it = sum(w in _IT for w in words)
+    return en >= 3 and en > 2 * it
+
+
+def flag_english(claims: list[dict]) -> int:
+    """Frasi rimaste in inglese dopo il verificatore: «da verificare», con la nota che vanno tradotte."""
+    n = 0
+    for c in claims:
+        if c.get("type") != "missing" and is_english(c.get("text", "")):
+            if c.get("type") != "to_verify":
+                c["type"] = "to_verify"
+            c["note"] = ("Frase in inglese: va tradotta e ricontrollata sulla fonte. " + str(c.get("note", ""))).strip()
+            n += 1
+    return n
+
+
+_GLOSSARY = [
+    (r"\b([Dd])all['’]SME\b", r"\1allo SME"), (r"\b([Dd])ell['’]SME\b", r"\1ello SME"), (r"\b([Nn])ell['’]SME\b", r"\1ello SME"),
+    (r"\b([Aa])ll['’]SME\b", r"\1llo SME"), (r"\b([Ss])ull['’]SME\b", r"\1ullo SME"), (r"\bl['’]SME\b", "lo SME"), (r"\bL['’]SME\b", "Lo SME"),
+    (r"\b([Dd])alla ERM\b", r"\1agli AEC"), (r"\b([Dd])ella ERM\b", r"\1egli AEC"), (r"\b([Nn])ella ERM\b", r"\1egli AEC"),
+    (r"\b([Aa])lla ERM\b", r"\1gli AEC"), (r"\bla ERM\b", "gli AEC"), (r"\bLa ERM\b", "Gli AEC"),
+    (r"\b([Dd])all['’]ERM\b", r"\1agli AEC"), (r"\b([Dd])ell['’]ERM\b", r"\1egli AEC"), (r"\b([Nn])ell['’]ERM\b", r"\1egli AEC"),
+    (r"\b([Aa])ll['’]ERM\b", r"\1gli AEC"), (r"\bl['’]ERM\b", "gli AEC"), (r"\bERM\b", "AEC"),
+    (r"\blira/mark\b", "lira/marco"), (r"\b(?:il|del|al|dal|nel) mark\b", lambda m: m.group(0)[:-4] + "marco"),
+    (r"\b([Ll])a (contenimento|deprezzamento|rafforzamento|riallineamento|prestito|fabbisogno|disavanzo|avanzo|debito)\b", r"il \2"),
+    (r"\b([Uu])na (forte |netta |brusca |rapida )?(deprezzamento|rafforzamento|riallineamento|contenimento|aumento|calo)\b",
+     lambda m: ("Un " if m.group(1) == "U" else "un ") + (m.group(2) or "") + m.group(3)),
+]
+
+
+def apply_glossary(claims: list[dict]) -> None:
+    """Sigle e concordanze uniformi in tutto il rapporto: ERM → AEC, «dell'SME» → «dello SME», «una deprezzamento» → «un»."""
+    for c in claims:
+        t = c.get("text", "")
+        for rx, rep in _GLOSSARY:
+            t = re.sub(rx, rep, t)
+        t = re.sub(r"\b([Ll])a il\b", "il", t)
+        c["text"] = t
+
+
+# --- Ipotesi che ripetono fatti ------------------------------------------------------------------------------------
+
+def drop_repeated_hypotheses(claims: list[dict], words) -> int:
+    """Ipotesi o interpretazioni che ripetono quasi alla lettera un fatto documentato (≥ 75% di parole in comune)."""
+    facts = [w for c in claims if c.get("type") == "documented_fact" and (w := words(c.get("text", "")))]
+    keep = []
+    for c in claims:
+        if c.get("type") in ("hypothesis", "interpretation"):
+            w = words(c.get("text", ""))
+            if w and any(len(w & f) / len(w) >= 0.75 for f in facts):
+                continue
+        keep.append(c)
+    removed = len(claims) - len(keep)
+    claims[:] = keep
+    return removed

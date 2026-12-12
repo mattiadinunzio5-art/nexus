@@ -27,6 +27,7 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import completeness as cp
 from . import dates as dt
 from . import semantics as sem
 from ..core.config import Settings
@@ -202,6 +203,11 @@ def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
         c["evidence"] = ev
         passages = [i for i in ev if i in cls and evidence_kind(evidence, i) == "passage"]
         secondary_only = has_primary and passages and all(cls[i] == "secondary" for i in passages)
+        # Fonti senza classificazione ed eventi della cronologia valgono come secondarie: un fatto che poggia solo su di
+        # loro non è documentato (le serie sono dati, non contano).
+        cited = [i for i in ev if evidence_kind(evidence, i) in ("passage", "event", "series")]
+        weak_only = (has_primary and cited and not any(evidence_kind(evidence, i) == "series" for i in cited)
+                     and all(cls.get(i, "") != "primary" for i in cited))
         if secondary_only and c.get("type") != "missing" and _ORDER.search(c.get("text", "")):
             c["_drop"] = True  # «svalutò prima di Italia e Regno Unito» da un'enciclopedia, contro le fonti primarie: si toglie
             flagged += 1
@@ -211,7 +217,7 @@ def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
             c["note"] = ("Fatto con supporto debole nelle fonti: da controllare. " + str(c.get("note", ""))).strip()
             flagged += 1
             continue
-        if (secondary_only and c.get("type") in ("documented_fact", "estimate", "interpretation")
+        if ((secondary_only or (weak_only and c.get("type") == "documented_fact")) and c.get("type") in ("documented_fact", "estimate", "interpretation")
                 and (c.get("type") == "documented_fact" or _SPECIFIC.search(c.get("text", "")) or _RANKING.search(c.get("text", "")))):
             c["type"] = "to_verify"
             c["note"] = ("Dato puntuale sostenuto solo da fonti secondarie: va controllato sulle fonti primarie del progetto "
@@ -632,6 +638,7 @@ def check_event_dates(claims: list[dict], evidence: list[dict], removed: list[st
 
 
 _UE = re.compile(r"\b(?:[Uu]nione [Ee]uropea|UE)\b")
+_TREATY = re.compile(r"[Tt]rattato (?:sull['’]|dell['’]|istitutivo dell['’])[Uu]nione [Ee]uropea|\bTUE\b|[Tt]rattato di Maastricht")
 _EURO_AREA = re.compile(r"zona (?:dell'?)?euro|eurozona|area (?:dell'?)?euro", re.I)
 
 
@@ -641,7 +648,8 @@ def flag_anachronisms(claims: list[dict]) -> int:
     for c in claims:
         text = c.get("text", "")
         years = [int(y) for y in re.findall(r"\b(19\d\d|20[0-3]\d)\b", text)]
-        if c.get("type") != "missing" and _UE.search(text) and years and (max(years) < 1993 or (
+        bare = _TREATY.sub("", text)  # «trattato sull'Unione europea» è il nome del trattato di Maastricht (1992), non l'Unione
+        if c.get("type") != "missing" and _UE.search(bare) and years and (max(years) < 1993 or (
                 max(years) == 1993 and re.search(r"gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre", text, re.I))):
             c["type"] = "to_verify"
             c["note"] = ("Anacronismo: l'Unione europea nasce il 1° novembre 1993; prima si parla di Comunità europea. "
@@ -1272,8 +1280,14 @@ class Runner:
             wrong_figs = check_figures(claims, evidence, removed)
             wrong_figs += check_event_dates(claims, evidence, removed) + flag_anachronisms(claims)
             gap_added = missing_from_frequency(claims, evidence, self.run.question)
+            misattributed = cp.flag_misattribution(claims, evidence)
+            key_added = cp.add_primary_key_facts(claims, evidence, self.run.question)
+            contradicted += cp.drop_false_series_gaps(claims, evidence)
+            gap_added += cp.add_evidence_gaps(claims, evidence)
             fix_italian(claims)
-            twins += drop_meta_claims(claims)
+            cp.apply_glossary(claims)
+            english = cp.flag_english(claims)
+            twins += drop_meta_claims(claims) + cp.drop_repeated_hypotheses(claims, _words)
         except Exception as exc:  # noqa: BLE001 - i controlli finali non devono far fallire la ricerca
             self.step("reviewer", status="failed", executor="local", summary="Controlli finali non riusciti.", error=str(exc))
             return
@@ -1298,7 +1312,13 @@ class Runner:
         if contradicted:
             notes.append(f"{contradicted} «dati mancanti» tolti perché altre affermazioni del rapporto li documentano.")
         if gap_added:
-            notes.append("Aggiunta la lacuna sui dati giornalieri: le serie raccolte hanno frequenza più bassa.")
+            notes.append(f"{gap_added} lacune aggiunte perché i dati raccolti le mostrano (frequenza delle serie, erogazione del prestito).")
+        if key_added:
+            notes.append(f"{key_added} fatti chiave delle fonti primarie aggiunti alla lettera: il rapporto non li riportava.")
+        if misattributed:
+            notes.append(f"{misattributed} affermazioni attribuite al governo o all'Italia con fonti di un altro paese: da verificare.")
+        if english:
+            notes.append(f"{english} frasi rimaste in inglese spostate tra quelle da verificare.")
         if notes:
             result["review"] = notes
             self.step("reviewer", status="executed", executor="local", summary=" ".join(notes), output={"notes": notes})
@@ -1314,7 +1334,9 @@ class Runner:
             return 0
         ev = {e["id"]: e for e in evidence}
         todo = [c for c in claims if c.get("type") in ("documented_fact", "estimate", "interpretation")
-                and _SPECIFIC.search(c.get("text", "")) and any(i in ev for i in c.get("evidence", []))][:self.VERIFY_MAX]
+                and (_SPECIFIC.search(c.get("text", "")) or cp.is_english(c.get("text", "")))
+                and any(i in ev for i in c.get("evidence", []))]
+        todo = sorted(todo, key=lambda c: not cp.is_english(c.get("text", "")))[:self.VERIFY_MAX]  # le frasi in inglese prima
         flagged = 0
         for b in range(0, len(todo), self.VERIFY_BATCH):
             batch = todo[b:b + self.VERIFY_BATCH]
@@ -1323,7 +1345,7 @@ class Runner:
             def prompt(k: float, batch=batch) -> str:
                 parts = []
                 for n, c in enumerate(batch, start=1):
-                    srcs = "\n".join(wrap_untrusted(i, ev[i]["label"], _excerpt(ev[i]["text"], c["text"], int(900 * k)))
+                    srcs = "\n".join(wrap_untrusted(i, ev[i]["label"] + (f" [{cc}]" if (cc := cp.source_country(ev[i])) else ""), _excerpt(ev[i]["text"], c["text"], int(900 * k)))
                                      for i in c.get("evidence", [])[:3] if i in ev)
                     parts.append(f"{n}. {c['text']}\n{srcs}")
                 return "Affermazioni da verificare:\n\n" + "\n\n".join(parts)
@@ -1341,7 +1363,8 @@ class Runner:
                 fixed = str(chk.get("fixed_text") or "").strip()
                 if (fixed and sorted(re.findall(r"\d+", fixed)) == sorted(re.findall(r"\d+", c["text"]))
                         and 0.6 <= len(fixed) / max(1, len(c["text"])) <= 1.5
-                        and sem.signature(fixed, _figures(fixed)) == sem.signature(c["text"], _figures(c["text"]))):
+                        and (cp.is_english(c["text"]) and not cp.is_english(fixed)
+                             or sem.signature(fixed, _figures(fixed)) == sem.signature(c["text"], _figures(c["text"])))):
                     # stessa cifra, stesso significato: una correzione d'italiano non può cambiare avanzo in disavanzo
                     c["text"] = fixed
                 if chk.get("verdict") in ("partial", "unsupported") and _absence_disproved(chk, c, ev):

@@ -50,12 +50,15 @@ Per ognuna controlla parola per parola se le evidenze la sostengono ESATTAMENTE:
   della sterlina non è della lira); periodo a cui la cifra si riferisce;
 - soggetti e azioni come nella fonte, compreso a chi si riferisce un effetto (es. «senza rischio di cambio per la Comunità»
   non è «per l'Italia»), e la direzione (rafforzamento o svalutazione, aumento o calo);
-- nessi causali («determinando», «a causa di») solo se la fonte li scrive: altrimenti «partial».
+- nessi causali («determinando», «a causa di») solo se la fonte li scrive: altrimenti «partial»;
+- chi parla: tra parentesi quadre dopo il titolo trovi il paese della fonte (es. [Regno Unito]). Parole o intenzioni
+  attribuite al «governo» o all'«Italia» che nella fonte sono di un deputato o di un governo di un altro paese: «unsupported».
 Una parafrasi fedele è «supported»: non serve che la fonte usi le stesse parole. Non chiedere che una fonte dichiari
 la propria natura (primaria o secondaria): non è un dato da verificare.
 verdict: «supported» se tutto corrisponde; «partial» se una parte non corrisponde; «unsupported» se la fonte non la sostiene.
 In «reason» scrivi in breve cosa non corrisponde, citando la fonte. In «fixed_text» riscrivi la frase in italiano corretto
-(grammatica e concordanze) SENZA cambiarne il contenuto, le cifre o le date; lascia vuoto se è già corretta.
+(grammatica e concordanze; se è in inglese o in un'altra lingua, traducila in italiano) SENZA cambiarne il contenuto, le
+cifre o le date; usa «AEC» (Accordi europei di cambio) e «SME», non «ERM»; lascia vuoto se è già corretta.
 In «start» ripeti le prime 6 parole dell'affermazione che stai giudicando (serve a non confondere le affermazioni).
 Rispondi SOLO con JSON: {"checks": [{"n": 1, "start": "...", "verdict": "supported|partial|unsupported", "reason": "...", "fixed_text": "..."}]}""",
     "synthesizer": BASE + """Ruolo: SYNTHESIZER. Confronta i risultati degli agenti e la controanalisi, e produci la sintesi finale.
