@@ -27,6 +27,7 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import semantics as sem
 from ..core.config import Settings
 from ..database.base import utcnow
 from ..finance import analytics
@@ -249,18 +250,6 @@ def _figures(text: str) -> list[tuple[float, int]]:
     return out
 
 
-_QUANT = [("fabbisogno", re.compile(r"fabbisogn|borrowing requirement", re.I)),
-          ("avanzo primario", re.compile(r"(?:avanzo|surplus|saldo)\s+primari", re.I)),
-          ("disavanzo primario", re.compile(r"(?:disavanzo|deficit)\s+primari", re.I)),
-          ("debito", re.compile(r"\bdebito\b|\bdebt\b", re.I)),
-          ("inflazione", re.compile(r"inflazion|prezzi al consumo|inflation", re.I))]
-
-
-def _quantities(text: str) -> set[str]:
-    """Grandezze di finanza pubblica nominate vicino a una cifra: fabbisogno e disavanzo primario non sono la stessa cosa."""
-    return {name for name, rx in _QUANT if rx.search(text or "")}
-
-
 def _currencies(text: str) -> set[str]:
     low = (text or "").lower()
     return {name for k, name in _CURR.items() if re.search(rf"\b{k}", low)}
@@ -418,19 +407,6 @@ def _doc_month(e: dict) -> str | None:
     return f"{m.group(3)}-{_IT_MONTHS.index(m.group(2).lower()) + 1:02d}" if m else None
 
 
-_UPPER = re.compile(r"(?:non (?:superava|supera|superò|oltre|più di)|al (?:più|massimo)|meno di|inferiore a|fino a|entro)\s*(?:il |lo |la |l['’]|i |a )?[^\d]{0,15}$", re.I)
-_LOWER = re.compile(r"(?:(?<!non )oltre|(?<!non )più di|poco più di|superiore a|almeno|sopra)\s*(?:il |lo |la |l['’]|i |a )?[^\d]{0,15}$", re.I)
-
-
-def _bound(before: str) -> str | None:
-    """«non superava il mezzo punto» → max; «poco più di mezzo punto» → min. Serve a confrontare i qualificatori."""
-    if _UPPER.search(before):
-        return "max"
-    if _LOWER.search(before):
-        return "min"
-    return None
-
-
 def missing_from_frequency(claims: list[dict], evidence: list[dict], question: str) -> int:
     """Se la domanda chiede che cosa manca e il rapporto ha meno di due lacune, aggiunge quella che i dati mostrano
     da soli: le serie sono mensili o annuali, quindi i movimenti giorno per giorno non si ricostruiscono."""
@@ -473,15 +449,17 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
         if c.get("type") not in ("documented_fact", "estimate", "interpretation"):
             continue
         cited = [ev[i] for i in c.get("evidence", []) if i in ev]
-        if not cited:
-            continue
         text = c.get("text", "")
         problems = []
-        for v, pos in _figures(text)[:6]:
+        cfigs = _figures(text)
+        cpos = [p for _, p in cfigs]
+        semantic = [i for v, pos in cfigs[:6] for i in sem.internal_issues(text, pos, cpos, fmt_num(v))]
+        for v, pos in (cfigs[:6] if cited else []):
             near_c = text[max(0, pos - 50):pos + 50]
             month = None if _is_range(text, pos) else _own_month(text, pos)
             months_in_claim = _claim_months(text)
             found = False
+            readings: list[list] = []
             for e in cited:
                 if e["kind"] == "series":
                     vals = ((e.get("stats") or {}).get("window") or {}).get("values") or []
@@ -512,27 +490,31 @@ def check_figures(claims: list[dict], evidence: list[dict]) -> int:
                     cc, ce = _currencies(near_c), _currencies(near_e)
                     if cc and ce and (not cc & ce or (cc - ce and ce - cc)):
                         problems.append(f"{fmt_num(v)}: la fonte parla di {', '.join(sorted(ce))}, non di {', '.join(sorted(cc))}")
-                    lo_c, hi_c = _own_span(text, pos)
-                    qc = _quantities(text[max(lo_c, pos - 60):min(hi_c, pos + 10)])
-                    qe = _quantities(et[max(0, epos - 120):epos + 20])
-                    if qc and qe and not qc & qe:
-                        problems.append(f"{fmt_num(v)}: nella fonte è {', '.join(sorted(qe))}, non {', '.join(sorted(qc))}")
-                    qa, qb = _bound(text[max(lo_c, pos - 40):pos]), _bound(et[max(0, epos - 40):epos])
-                    if qa and qb and qa != qb:
-                        problems.append(f"{fmt_num(v)}: la fonte dice «{'al più' if qb == 'max' else 'almeno'}», "
-                                        f"l'affermazione «{'al più' if qa == 'max' else 'più di'}»")
+                    for w2, epos2 in _figures(et):  # ogni punto della fonte con quella cifra: basta che uno concordi
+                        if abs(w2 - v) <= max(abs(v) * 0.001, 0.0001):
+                            readings.append(sem.compare_figure(text, pos, cpos, et, epos2, [p for _, p in _figures(et)], fmt_num(v),
+                                                               e.get("label", ""), same_currency=not (cc and ce) or cc == ce))
                     em = _month_near(et, epos, 80)
                     if _RELATIVE.search(et[max(0, epos - 90):epos]):
                         em = _doc_month(e) or em  # «venerdì scorso» in un discorso del 31 maggio: il mese è quello del documento
                     if month and em and not _same_month(month, em):
                         problems.append(f"{fmt_num(v)}: nella fonte il valore è riferito a {em}, non a {month}")
                     break
+            if readings and all(readings):  # nessun punto della fonte dà alla cifra lo stesso significato
+                semantic += min(readings, key=len)
             if not found and month and len(month) == 7 and not _APPROX.search(text[:pos]) and not _passage_has(evidence, v, month):
                 problems.append(f"{fmt_num(v)} ({month}) non si trova nelle evidenze citate")
+        bad = [i.text for i in semantic if i.kind == "contradiction"]
+        unsure = [i.text for i in semantic if i.kind == "uncertain"]
+        if bad or unsure:  # un significato contraddetto o incerto non resta tra i fatti; cifre e testo non si toccano
+            c["type"] = "to_verify"
+            c["note"] = (("Significato contraddetto dalla fonte: " + "; ".join(dict.fromkeys(bad)) + ". " if bad else "")
+                         + ("Significato incerto: " + "; ".join(dict.fromkeys(unsure)) + ". " if unsure else "")
+                         + str(c.get("note", ""))).strip()
         if problems:
             c["type"] = "to_verify"
             c["note"] = ("Cifre da controllare: " + "; ".join(dict.fromkeys(problems)) + ". " + str(c.get("note", ""))).strip()
-            flagged += 1
+        flagged += bool(problems or bad or unsure)
     return flagged
 
 
@@ -1333,7 +1315,10 @@ class Runner:
                 if c is None:
                     continue  # il giudizio non si riesce ad attribuire con sicurezza: meglio non applicarlo
                 fixed = str(chk.get("fixed_text") or "").strip()
-                if fixed and sorted(re.findall(r"\d+", fixed)) == sorted(re.findall(r"\d+", c["text"])) and 0.6 <= len(fixed) / max(1, len(c["text"])) <= 1.5:
+                if (fixed and sorted(re.findall(r"\d+", fixed)) == sorted(re.findall(r"\d+", c["text"]))
+                        and 0.6 <= len(fixed) / max(1, len(c["text"])) <= 1.5
+                        and sem.signature(fixed, _figures(fixed)) == sem.signature(c["text"], _figures(c["text"]))):
+                    # stessa cifra, stesso significato: una correzione d'italiano non può cambiare avanzo in disavanzo
                     c["text"] = fixed
                 if chk.get("verdict") in ("partial", "unsupported") and _absence_disproved(chk, c, ev):
                     continue  # «la fonte non contiene la cifra», ma tutte le cifre ci sono: il verificatore ha letto male
