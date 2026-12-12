@@ -194,7 +194,9 @@ def test_full_war_room_review_removes_contradicted_dates_and_keeps_correct_ones(
     r.review_result(result, EV, {})
     texts = [c["text"] for c in result["claims"]]
     assert not any(t.startswith(b["text"][:30]) for t in texts for b in bad)
-    assert [c["type"] for c in result["claims"]] == ["documented_fact"] * 3
+    # le tre giuste restano; in più il fatto chiave del 16 settembre, citato alla lettera da Ciampi (problema 6)
+    assert [c["type"] for c in result["claims"]] == ["documented_fact"] * 4
     assert "venerdì 28 maggio 1993" in result["claims"][2]["text"]
+    assert "analoga decisione veniva presa per la lira" in result["claims"][3]["text"]
     note = next(n for n in result["review"] if "tolte perché le fonti primarie" in n)
     assert note.startswith("3 affermazioni") and "13 settembre" in note and "aprile" in note
