@@ -65,6 +65,11 @@ un endpoint compatibile OpenAI, Anthropic API (a pagamento, modello predefinito
 `claude-opus-5-5`). Poi selezionalo in **Sistema → Provider AI**. Senza provider,
 la War Room lavora in modalità locale e dichiara gli agenti non eseguiti.
 
+Ogni utente può anche collegare **la propria chiave** (Account → AI: Gemini, ChatGPT/OpenAI, Grok/xAI, Claude/Anthropic):
+i costi sono suoi. L'amministratore può invece **condividere** il proprio provider con tutti (Sistema → AI condivisa): i
+costi sono dell'amministratore, con un limite di richieste al giorno per utente e un **tetto complessivo giornaliero**
+per tutta la piattaforma (predefinito 300); richieste e token del giorno sono visibili solo all'amministratore.
+
 ## Novità
 
 - **Biblioteca NEXUS** (dati aperti condivisi, sola lettura, etichetta LIBRARY): migliaia di serie (World Bank, Maddison

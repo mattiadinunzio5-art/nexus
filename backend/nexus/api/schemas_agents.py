@@ -76,6 +76,8 @@ class PlatformAIIn(BaseModel):
     enabled: bool
     provider: Literal["ollama", "openai-compatible", "anthropic"]
     daily_limit: int = Field(default=30, ge=1, le=1000)
+    # Tetto complessivo di richieste al giorno per tutti gli utenti insieme (costi a carico dell'amministratore).
+    total_daily_limit: int = Field(default=300, ge=1, le=20000)
 
 
 class ProviderSelectIn(BaseModel):

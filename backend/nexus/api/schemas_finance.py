@@ -70,6 +70,13 @@ class SeriesOut(ORMModel):
         """Scheda del registro licenze (NEXUS Copyright & Data Policy); None per fonti non registrate (es. CSV propri)."""
         return licenses.for_series(self.source_url, self.source_series_id)
 
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def license_status(self) -> str:
+        """verified | user_declared | not_declared | restricted. Un CSV caricato dall'utente non è mai «verified», anche se
+        indica l'URL di una fonte registrata: la licenza è verificata solo per i dati presi dal connettore della fonte."""
+        return licenses.license_status(self.license_id, self.license_note, trusted_origin=self.connector != "upload")
+
 
 class ObservationOut(BaseModel):
     date: str

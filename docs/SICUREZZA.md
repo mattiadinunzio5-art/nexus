@@ -46,7 +46,7 @@ browser con payload salvati in fonti, eventi, progetti, appunti e rapporti (ness
 Progetto `oagwjjmtooulavziiioa`, controllato con SQL in sola lettura e con gli advisor di sicurezza.
 
 **Stato**
-- Tutte le 36 tabelle di `public` hanno RLS attiva e **nessuna policy**: per i ruoli `anon` e `authenticated`
+- Tutte le 39 tabelle di `public` (38 dei modelli + `alembic_version`) hanno RLS attiva e **nessuna policy**: per i ruoli `anon` e `authenticated`
   (chiave pubblica del sito/app) nessuna riga è leggibile o modificabile. Il backend usa la connessione diretta al
   database (proprietario delle tabelle), che non è soggetta a RLS. È la configurazione corretta per un'architettura in cui
   il browser non interroga mai direttamente il database.
@@ -58,9 +58,11 @@ Progetto `oagwjjmtooulavziiioa`, controllato con SQL in sola lettura e con gli a
   `system_checks`) nasceranno protette.
 - Bucket `nexus-documents` e `nexus-backups` privati, RLS attiva su `storage.objects`, nessuna policy di storage: solo la
   chiave di servizio del server può leggere e scrivere.
-- Advisor: «RLS enabled, no policy» (informativo, voluto) su 36 tabelle; **«Leaked password protection» disattivata**
+- Advisor: «RLS enabled, no policy» (informativo, voluto) su 39 tabelle; **«Leaked password protection» disattivata**
   (avviso).
-- Database in produzione alla migrazione 0017: le migrazioni 0018–0021 di questa PR si applicheranno al deploy.
+- Database in produzione alla migrazione 0021, allineato al codice (verifica in sola lettura del 13/12/2026).
+- Al 13/12/2026 i permessi TRUNCATE/REFERENCES/TRIGGER di `anon`/`authenticated` e la «Leaked password protection»
+  disattivata sono **ancora presenti**: le raccomandazioni qui sotto non sono state applicate.
 
 **Raccomandazioni** (da eseguire a mano, dopo averle valutate)
 1. Attivare la protezione dalle password compromesse: Supabase → Authentication → Policies/Passwords → «Leaked password
@@ -73,3 +75,18 @@ Progetto `oagwjjmtooulavziiioa`, controllato con SQL in sola lettura e con gli a
 4. Non aggiungere policy «permissive» (`using (true)`): se un giorno il browser dovesse leggere direttamente una tabella,
    usare policy per riga con `auth.uid()` collegato a `users.external_id`.
 5. Controllare periodicamente gli advisor di sicurezza (Supabase → Advisors).
+
+## Limiti noti verificati nel codice (audit 13/12/2026)
+
+- **Limite ai tentativi di accesso** (`security/ratelimit.py`): in memoria, per processo. Il backend gira con un solo
+  processo uvicorn (`render.yaml`), quindi il limite vale per tutta l'istanza, ma si azzera a ogni riavvio (Render free si
+  ferma dopo inattività). Per più processi o istanze servirebbe un archivio condiviso (tabella o Redis).
+- **Cache dei token Supabase** (`security/supabase_auth.py`): 120 secondi, in memoria. Un account disattivato in NEXUS è
+  bloccato subito (`user_for` controlla `is_active` a ogni richiesta); un utente eliminato o sospeso solo su Supabase resta
+  valido fino a 2 minuti.
+- **Revoca al logout**: in memoria, per processo. Dopo un riavvio un token già chiuso torna accettato fino alla sua
+  scadenza naturale (di norma 1 ora) se Supabase lo considera ancora valido.
+- **Password locali** (`security/passwords.py`): scrypt, minimo 10 caratteri con requisiti di varietà; nessun controllo
+  contro elenchi di password compromesse. Online le password le gestisce Supabase (vedi raccomandazione 1).
+- **AI condivisa** (`services/ai.py`): limite per utente e tetto complessivo; il conteggio è letto e poi scritto senza
+  blocco, quindi richieste simultanee possono superare il limite di poche unità.

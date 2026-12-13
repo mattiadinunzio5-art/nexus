@@ -14,7 +14,10 @@ from . import activity, credentials
 PREF_KEY = "ai.provider"
 PLATFORM_KEY = "ai.platform"  # preferenza dell'amministratore: AI condivisa con tutti gli utenti
 USAGE_KEY = "ai.usage"
+TOTAL_USAGE_KEY = "ai.platform.usage"  # sull'amministratore: richieste e token dell'AI condivisa di TUTTI gli utenti, per giorno
 DEFAULT_DAILY_LIMIT = 30
+# Tetto complessivo di richieste al giorno sull'AI condivisa: senza, N utenti × limite individuale non ha limite.
+DEFAULT_TOTAL_LIMIT = 300
 
 
 def platform(db: Session) -> tuple[User, dict] | None:
@@ -58,41 +61,72 @@ def selected_provider(db: Session, user: User, settings: Settings) -> str:
     return settings.ai_provider if settings.ai_provider in {p.id for p in AI_PROVIDERS} else "none"
 
 
-def usage_today(db: Session, user: User) -> int:
+def _today_usage(db: Session, user_id: int, key: str) -> dict:
     from datetime import date
 
-    pref = db.get(UserPreference, (user.id, USAGE_KEY))
+    pref = db.get(UserPreference, (user_id, key))
     if not pref or pref.value.get("day") != date.today().isoformat():
-        return 0
-    return int(pref.value.get("count", 0))
+        return {"day": date.today().isoformat(), "count": 0, "input_tokens": 0, "output_tokens": 0}
+    return {"input_tokens": 0, "output_tokens": 0, **pref.value}
+
+
+def usage_today(db: Session, user: User) -> int:
+    return int(_today_usage(db, user.id, USAGE_KEY).get("count", 0))
+
+
+def _save_usage(db: Session, user_id: int, key: str, value: dict) -> None:
+    pref = db.get(UserPreference, (user_id, key))
+    if pref:
+        pref.value = dict(value)
+    else:
+        db.add(UserPreference(user_id=user_id, key=key, value=dict(value)))
 
 
 class LimitedClient(llm.LLMClient):
-    """Client dell'AI condivisa: conta le chiamate dell'utente e si ferma al limite giornaliero."""
+    """Client dell'AI condivisa: conta le richieste e i token di ogni utente e di tutta la piattaforma, e si ferma al
+    limite giornaliero dell'utente o al tetto complessivo (i costi sono a carico dell'amministratore)."""
 
-    def __init__(self, inner: llm.LLMClient, db: Session, user: User, daily_limit: int):
+    def __init__(self, inner: llm.LLMClient, db: Session, user: User, daily_limit: int,
+                 admin_id: int | None = None, total_limit: int | None = None):
         self.inner, self.db, self.user, self.limit = inner, db, user, daily_limit
+        self.admin_id, self.total_limit = admin_id, total_limit
         self.provider, self.model = inner.provider, inner.model
 
     def complete(self, system: str, user: str, max_tokens: int = 4000) -> llm.LLMResult:
-        from datetime import date
-
-        today = date.today().isoformat()
-        used = usage_today(self.db, self.user)
-        if used >= self.limit:
+        mine = _today_usage(self.db, self.user.id, USAGE_KEY)
+        if mine["count"] >= self.limit:
             raise llm.ProviderError(f"Limite giornaliero dell'AI condivisa raggiunto ({self.limit} richieste): riprova domani "
                                     "o configura un tuo provider in Sistema. Le funzioni locali restano disponibili.")
-        pref = self.db.get(UserPreference, (self.user.id, USAGE_KEY))
-        value = {"day": today, "count": used + 1}
-        if pref:
-            pref.value = value
-        else:
-            self.db.add(UserPreference(user_id=self.user.id, key=USAGE_KEY, value=value))
+        total = _today_usage(self.db, self.admin_id, TOTAL_USAGE_KEY) if self.admin_id else None
+        if total is not None and self.total_limit is not None and total["count"] >= self.total_limit:
+            raise llm.ProviderError("L'AI condivisa ha raggiunto il limite complessivo di oggi per tutta la piattaforma: riprova "
+                                    "domani o configura un tuo provider in Sistema. Le funzioni locali restano disponibili.")
+        # La richiesta si conta PRIMA di inviarla: anche una risposta fallita può essere fatturata dal fornitore.
+        mine["count"] += 1
+        _save_usage(self.db, self.user.id, USAGE_KEY, mine)
+        if total is not None:
+            total["count"] += 1
+            _save_usage(self.db, self.admin_id, TOTAL_USAGE_KEY, total)
         self.db.commit()
-        return self.inner.complete(system, user, max_tokens)
+        res = self.inner.complete(system, user, max_tokens)
+        try:  # i token, se il fornitore li riporta, si aggiungono dopo la risposta
+            tin, tout = int(res.input_tokens or 0), int(res.output_tokens or 0)
+            if tin or tout:
+                for uid, key in ((self.user.id, USAGE_KEY), (self.admin_id, TOTAL_USAGE_KEY)):
+                    if uid is None:
+                        continue
+                    u = _today_usage(self.db, uid, key)
+                    u["input_tokens"] += tin
+                    u["output_tokens"] += tout
+                    _save_usage(self.db, uid, key, u)
+                self.db.commit()
+        except Exception:  # noqa: BLE001 - il conteggio dei token non deve far perdere la risposta già pagata
+            self.db.rollback()
+        return res
 
 
-def set_platform(db: Session, admin: User, settings: Settings, enabled: bool, provider: str, daily_limit: int) -> dict:
+def set_platform(db: Session, admin: User, settings: Settings, enabled: bool, provider: str, daily_limit: int,
+                 total_daily_limit: int = DEFAULT_TOTAL_LIMIT) -> dict:
     """L'amministratore condivide (o smette di condividere) il proprio provider con tutti gli utenti."""
     if provider not in ("ollama", "openai-compatible", "anthropic"):
         raise ValidationFailedError("Scegli un provider AI da condividere.")
@@ -100,14 +134,17 @@ def set_platform(db: Session, admin: User, settings: Settings, enabled: bool, pr
         secret, cfg = credentials.get_secret(db, admin, settings, provider)
         if secret is None and not cfg:
             raise ValidationFailedError("Configura prima le credenziali di questo provider (Sistema → Credenziali).")
-    value = {"enabled": enabled, "provider": provider, "daily_limit": daily_limit}
+    if total_daily_limit < daily_limit:
+        raise ValidationFailedError("Il limite complessivo non può essere più basso del limite di un singolo utente.")
+    value = {"enabled": enabled, "provider": provider, "daily_limit": daily_limit, "total_daily_limit": total_daily_limit}
     pref = db.get(UserPreference, (admin.id, PLATFORM_KEY))
     if pref:
         pref.value = value
     else:
         db.add(UserPreference(user_id=admin.id, key=PLATFORM_KEY, value=value))
     activity.record(db, user=admin, actor="user", action="ai.platform",
-                    summary=f"AI condivisa con tutti gli utenti: {'attiva' if enabled else 'disattivata'} ({provider}, {daily_limit} richieste al giorno)")
+                    summary=f"AI condivisa con tutti gli utenti: {'attiva' if enabled else 'disattivata'} ({provider}, {daily_limit} "
+                            f"richieste al giorno per utente, {total_daily_limit} in tutto)")
     db.commit()
     return value
 
@@ -116,8 +153,13 @@ def status(db: Session, user: User, settings: Settings) -> dict:
     plat = platform(db)
     shared = uses_platform(db, user, settings)
     limit = int(plat[1].get("daily_limit", DEFAULT_DAILY_LIMIT)) if plat else 0
-    return {"provider": effective_provider(db, user, settings), "shared": shared, "shared_available": plat is not None,
-            "daily_limit": limit if shared else None, "used_today": usage_today(db, user) if shared else None}
+    out = {"provider": effective_provider(db, user, settings), "shared": shared, "shared_available": plat is not None,
+           "daily_limit": limit if shared else None, "used_today": usage_today(db, user) if shared else None}
+    if plat and user.role == "admin":  # i consumi di tutta la piattaforma li vede solo l'amministratore
+        tot = _today_usage(db, plat[0].id, TOTAL_USAGE_KEY)
+        out["platform_today"] = {"requests": tot["count"], "input_tokens": tot["input_tokens"], "output_tokens": tot["output_tokens"],
+                                 "total_daily_limit": int(plat[1].get("total_daily_limit", DEFAULT_TOTAL_LIMIT))}
+    return out
 
 
 def select_provider(db: Session, user: User, settings: Settings, provider: str, effort: str = "medium") -> dict:
@@ -170,7 +212,8 @@ def client_for(db: Session, user: User, settings: Settings, light: bool = False)
             raise llm.ProviderError("Chiave Anthropic non configurata.")
         client = llm.AnthropicClient(secret, cfg.get("model") or None, effort=effort)
     if client is not None and plat:
-        return LimitedClient(client, db, user, int(plat[1].get("daily_limit", DEFAULT_DAILY_LIMIT)))
+        return LimitedClient(client, db, user, int(plat[1].get("daily_limit", DEFAULT_DAILY_LIMIT)),
+                             admin_id=plat[0].id, total_limit=int(plat[1].get("total_daily_limit", DEFAULT_TOTAL_LIMIT)))
     return client
 
 
