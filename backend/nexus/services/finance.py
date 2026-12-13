@@ -99,6 +99,8 @@ def _require_registered_license(db: Session, user: User, source_url: str, source
 
     if library.is_library(db, user.id) and licenses.for_series(source_url, source_series_id) is None:
         raise ValidationFailedError("Biblioteca NEXUS: la fonte di questa serie non ha una licenza registrata (core/licenses.py).")
+    if library.is_library(db, user.id) and licenses.license_status(licenses.for_series(source_url, source_series_id), "", True) == "restricted":
+        raise ValidationFailedError("Biblioteca NEXUS: la licenza di questa fonte limita la redistribuzione.")
 
 
 def import_series(db: Session, user: User, settings: Settings, data: SeriesImportIn,

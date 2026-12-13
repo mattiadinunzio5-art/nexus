@@ -36,12 +36,13 @@ def get_platform(db: DB, admin: AdminUser) -> dict:
 
         p = db.get(UserPreference, (admin.id, ai.PLATFORM_KEY))
         pref = dict(p.value) if p else {"enabled": False, "provider": "anthropic", "daily_limit": ai.DEFAULT_DAILY_LIMIT}
+    pref.setdefault("total_daily_limit", ai.DEFAULT_TOTAL_LIMIT)  # condivisioni salvate prima del tetto complessivo
     return pref
 
 
 @router.put("/ai/platform", summary="Condividi il tuo provider AI con tutti gli utenti, con un limite giornaliero ciascuno")
 def put_platform(data: PlatformAIIn, db: DB, admin: AdminUser, settings: AppSettings) -> dict:
-    return ai.set_platform(db, admin, settings, data.enabled, data.provider, data.daily_limit)
+    return ai.set_platform(db, admin, settings, data.enabled, data.provider, data.daily_limit, data.total_daily_limit)
 
 
 @router.post("/research/runs", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED,

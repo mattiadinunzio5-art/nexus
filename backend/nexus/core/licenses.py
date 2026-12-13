@@ -380,3 +380,43 @@ def get(license_id: str | None) -> LicenseEntry | None:
 
 def registry() -> list[dict]:
     return [e.as_dict() for e in LICENSES.values()]
+
+
+# --- Stato della licenza di un singolo elemento ----------------------------------------------------------------------
+# verified: licenza verificata sul registro (scheda controllata sulle pagine ufficiali) e origine affidabile (import
+#   del connettore o della Biblioteca, non un URL digitato dall'utente);
+# user_declared: fonte o licenza dichiarate dall'utente, non verificate da NEXUS;
+# not_declared: nessuna informazione sulla licenza;
+# restricted: la licenza limita l'uso o la redistribuzione (es. «tutti i diritti riservati», NC/ND, scheda con «no»).
+LICENSE_STATES = ("verified", "user_declared", "not_declared", "restricted")
+
+import re as _re  # noqa: E402
+
+_RESTRICTIVE = _re.compile(
+    r"tutti i diritti riservati|diritti riservati|all rights reserved|©|\(c\)\s*\d{4}|\bcopyright\b|riproduzione riservata|"
+    r"uso personale|personal use only|for personal use|solo consultazione|non redistribu|not (?:for|to be) redistribut|"
+    r"no redistribution|redistribution (?:is )?(?:not permitted|prohibited)|vietat[ao] la (?:riproduzione|diffusione|redistribuzione)|"
+    r"non[- ]?commercial|\bby-nc\b|\bnc\b|no[- ]?deriv|\bby-nd\b|\bnd\b|proprietar|riservat[oa] agli abbonati|paywall",
+    _re.I)
+
+
+def license_status(license_id: str | None, declared: str = "", trusted_origin: bool = False) -> str:
+    """Stato della licenza di un elemento. Una scheda del registro vale come «verificata» solo se l'elemento viene davvero
+    da quella fonte (connettore o Biblioteca): un URL digitato dall'utente non basta. Il testo dichiarato non viene mai
+    promosso a licenza verificata, e nessuna licenza viene attribuita in automatico."""
+    entry = get(license_id) if trusted_origin else None
+    text = (declared or "").strip()
+    if entry is not None:
+        if NO in (entry.redistribution, entry.commercial):
+            return "restricted"
+        # una nota restrittiva sul singolo elemento prevale sempre (scelta prudente)
+        if text and _RESTRICTIVE.search(text):
+            return "restricted"
+        if entry.status == VERIFIED:
+            return "verified"
+        return "user_declared" if text else "not_declared"
+    if not text:
+        return "not_declared"
+    if _RESTRICTIVE.search(text):
+        return "restricted"
+    return "user_declared"

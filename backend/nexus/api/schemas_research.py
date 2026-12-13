@@ -79,6 +79,7 @@ class SourceOut(ORMModel):
     verified_at: UTCDateTime | None
     verification_details: dict | None = None
     primary_source_id: int | None = None
+    origin: str | None = None  # lotto di importazione (es. "wikidata"); None per le schede inserite a mano
     is_demo: bool
     citation: str = ""
     created_at: UTCDateTime
@@ -88,6 +89,12 @@ class SourceOut(ORMModel):
     def license_id(self) -> str | None:
         """Scheda del registro licenze per le fonti di dati aperti (Wikidata, Wikipedia)."""
         return licenses.for_source(self.url)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def license_status(self) -> str:
+        """Stato della licenza: verificata solo per le schede importate dalla fonte registrata (es. lotto Wikidata)."""
+        return licenses.license_status(self.license_id, self.license, trusted_origin=(self.origin or "") in ("wikidata",))
 
 
 class SourceVerifyIn(BaseModel):
@@ -124,6 +131,13 @@ class DocumentOut(ORMModel):
     def license_id(self) -> str | None:
         """Scheda del registro licenze per i testi di dati aperti (es. Project Gutenberg)."""
         return licenses.for_document(self.origin, self.origin_url)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def license_status(self) -> str:
+        """Stato della licenza: verificata solo per i testi importati dal connettore (Project Gutenberg), mai per un URL
+        indicato dall'utente; la nota scritta dall'utente resta «dichiarata»."""
+        return licenses.license_status(self.license_id, self.license_note, trusted_origin=self.origin == "gutenberg")
 
 
 class DocumentUpdate(BaseModel):

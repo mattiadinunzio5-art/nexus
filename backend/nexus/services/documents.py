@@ -65,6 +65,9 @@ def import_bytes(
     if library.is_library(db, user.id) and licenses.for_document(origin, origin_url) is None:
         # Copyright & Data Policy: nella Biblioteca entrano solo testi con una scheda nel registro delle licenze.
         raise ValidationFailedError("Biblioteca NEXUS: questo testo non ha una licenza registrata (core/licenses.py).")
+    if library.is_library(db, user.id) and licenses.license_status(licenses.for_document(origin, origin_url), license_note, True) == "restricted":
+        # La Biblioteca è condivisa con tutti: un testo che la licenza non permette di redistribuire non ci entra.
+        raise ValidationFailedError("Biblioteca NEXUS: la licenza di questo testo limita la redistribuzione.")
     filename = Path(filename).name[:300] or "documento"
     try:
         kind = detect_kind(filename, data[:8192])
