@@ -93,7 +93,7 @@ function PlatformAI({ onChange }: { onChange: () => void }) {
     <Card title="AI per tutti gli utenti (amministratore)" className="lg:col-span-2">
       <p className="mb-3 text-sm text-steel-300">
         Condividi il tuo provider AI con limiti di richieste e budget giornalieri. Le tariffe in EUR per modello si configurano
-        sul server tramite <code>NEXUS_AI_TOKEN_PRICES_EUR_PER_1M</code>; senza una tariffa esatta l'AI condivisa viene bloccata.
+        sul server tramite <code>NEXUS_AI_TOKEN_PRICES_EUR_PER_1M</code>; con un budget in euro attivo, senza una tariffa esatta l'AI condivisa viene bloccata.
         Tariffe e spese sono configurate, non verificate dal fornitore. La chiave resta sul server.
       </p>
       {!f ? <Loading /> : (

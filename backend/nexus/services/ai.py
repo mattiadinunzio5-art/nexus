@@ -138,25 +138,24 @@ class LimitedClient(llm.LLMClient):
             raise llm.ProviderError("L'AI condivisa ha raggiunto il limite complessivo di oggi per tutta la piattaforma: riprova "
                                     "domani o configura un tuo provider in Sistema. Le funzioni locali restano disponibili.")
         # Riserva prudenziale sui byte UTF-8 (limite superiore pratico al conteggio tokenizer) e output massimo.
-        # Se un budget è impostato, l'assenza di una tariffa esatta blocca la chiamata prima dell'invio.
+        # Le tariffe sono obbligatorie solo con un budget in euro attivo: senza budget valgono i soli limiti
+        # di richieste e la spesa si registra soltanto per i modelli con tariffa configurata.
         prices = {model: self._price(self.settings, model) for model in self.priced_models}
-        price = self._price(self.settings, self.model)
         missing_models = [model for model, rate in prices.items() if rate is None]
-        if missing_models:
-            raise llm.ProviderError("Tariffa EUR per modello non configurata per: " + ", ".join(missing_models) + ". Chiamata AI condivisa bloccata.")
         user_budget = self.platform_cfg.get("user_daily_budget_eur")
         platform_budget = self.platform_cfg.get("daily_budget_eur")
         budget_active = user_budget is not None or platform_budget is not None
-        if price is None:
-            raise llm.ProviderError(f"Tariffa EUR per modello non configurata per {self.model}. Chiamata AI condivisa bloccata.")
+        if budget_active and missing_models:
+            raise llm.ProviderError("Tariffa EUR per modello non configurata per: " + ", ".join(missing_models) + ". Chiamata AI condivisa bloccata.")
         reserved = 0.0
-        # Tariffa massima tra provider/modelli possibili (modello leggero o fallback incluso).
-        reserve_price = {"input": max(v["input"] for v in prices.values()), "output": max(v["output"] for v in prices.values())}
-        # Alcuni client ampliano l'output in caso di risposta troncata; prenota il massimo
-        # consentito da questi client per non superare il budget in una richiesta ritentata.
-        output_cap = max(max_tokens, 16000)
-        input_cap = len((system + user).encode("utf-8")) + 1024  # framing, ruoli e metadati provider
-        reserved = (input_cap * reserve_price["input"] + output_cap * reserve_price["output"]) / 1_000_000
+        if not missing_models:
+            # Tariffa massima tra provider/modelli possibili (modello leggero o fallback incluso).
+            reserve_price = {"input": max(v["input"] for v in prices.values()), "output": max(v["output"] for v in prices.values())}
+            # Alcuni client ampliano l'output in caso di risposta troncata; prenota il massimo
+            # consentito da questi client per non superare il budget in una richiesta ritentata.
+            output_cap = max(max_tokens, 16000)
+            input_cap = len((system + user).encode("utf-8")) + 1024  # framing, ruoli e metadati provider
+            reserved = (input_cap * reserve_price["input"] + output_cap * reserve_price["output"]) / 1_000_000
         if user_budget is not None and mine["spend_eur"] + mine["reserved_eur"] + reserved > float(user_budget):
             raise llm.ProviderError("Budget giornaliero AI per utente raggiunto: richiesta bloccata.")
         if total is not None and platform_budget is not None and total["spend_eur"] + total["reserved_eur"] + reserved > float(platform_budget):

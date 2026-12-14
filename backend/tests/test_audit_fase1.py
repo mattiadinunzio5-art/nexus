@@ -155,6 +155,32 @@ def test_platform_ai_budget_reserves_cost_and_fails_closed_for_unpriced_model(cl
 
 
 
+def test_platform_ai_without_budget_works_without_prices(client, monkeypatch):
+    """Senza budget in euro l'AI condivisa resta usabile anche senza tariffe (valgono i limiti di richieste)."""
+    from nexus.api.schemas_finance import CredentialIn
+    from nexus.models import User
+    from nexus.services import ai, credentials
+
+    settings = client.app.state.settings
+    settings.ai_token_prices_eur_per_1m = {}
+    db = client.app.state.database.session_factory()
+    try:
+        admin = User(email="noprice-admin@example.org", display_name="Admin", role="admin")
+        user = User(email="noprice-user@example.org", display_name="User")
+        db.add_all([admin, user]); db.commit()
+        credentials.set_credential(db, admin, settings, CredentialIn(provider="anthropic", secret="sk-test"))
+        ai.set_platform(db, admin, settings, True, "anthropic", 10)
+        inner = TokenLLM()
+        monkeypatch.setattr(llm, "AnthropicClient", lambda *x, **k: inner)
+        ai.client_for(db, user, settings).complete("system", "user")
+        assert inner.calls == 1
+        assert ai.usage_today(db, user) == 1
+        st = ai.status(db, user, settings)["usage_today"]
+        assert st["spend_eur"] == 0.0 and st["reserved_eur"] == 0.0
+    finally:
+        db.close()
+
+
 def test_platform_ai_concurrent_requests_cannot_both_pass_last_slot(client, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
