@@ -78,6 +78,9 @@ class PlatformAIIn(BaseModel):
     daily_limit: int = Field(default=30, ge=1, le=1000)
     # Tetto complessivo di richieste al giorno per tutti gli utenti insieme (costi a carico dell'amministratore).
     total_daily_limit: int = Field(default=300, ge=1, le=20000)
+    # Facoltativi perché il budget dipende da tariffe configurate e verificate dall'amministratore.
+    daily_budget_eur: float | None = Field(default=None, gt=0, le=100000)
+    user_daily_budget_eur: float | None = Field(default=None, gt=0, le=10000)
 
 
 class ProviderSelectIn(BaseModel):

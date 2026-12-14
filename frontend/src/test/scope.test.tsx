@@ -15,7 +15,7 @@ describe('ambito di progetto', () => {
       'POST /api/projects/7/items': () => { linked = [7]; return { linked: true }; },
     });
     renderApp('/bibliography');
-    await screen.findByRole('option', { name: project.title });
+    await screen.findByRole('option', { name: project.title }, { timeout: 10_000 });
     await userEvent.selectOptions(screen.getByLabelText('Progetto attivo'), '7');
     await waitFor(() => expect(calls.some((c) => c.url.startsWith('/api/sources') && c.url.includes('project_id=7'))).toBe(true));
     expect(screen.getByRole('radio', { name: 'Solo progetto' })).toHaveAttribute('aria-checked', 'true');

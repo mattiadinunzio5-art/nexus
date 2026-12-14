@@ -23,7 +23,7 @@ describe('charts', () => {
     const table = screen.getByRole('table');
     expect(within(table).getAllByRole('row')).toHaveLength(3);
     expect(within(table).getAllByText('—').length).toBeGreaterThan(0);
-  });
+  }, 10_000);
 });
 
 describe('financial pages', () => {

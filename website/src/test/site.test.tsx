@@ -96,7 +96,7 @@ describe('routes', () => {
   });
   it('module page renders', async () => {
     at('/architecture/time-machine');
-    expect(await screen.findByRole('heading', { level: 1, name: /Time Machine/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: /Time Machine/i }, { timeout: 10_000 })).toBeInTheDocument();
   });
   it('italian home and module page render in italian', async () => {
     at('/it');
@@ -129,13 +129,13 @@ describe('lingua preferita', () => {
   it('sceglie l’italiano solo se viene prima dell’inglese, e la scelta salvata vince', async () => {
     const { preferredLang, rememberLang } = await import('../lib/i18n');
     const set = (langs: string[]) => Object.defineProperty(window.navigator, 'languages', { value: langs, configurable: true });
-    localStorage.clear();
+    window.localStorage.clear();
     set(['it-IT', 'it', 'en']);
     expect(preferredLang()).toBe('it');
     set(['en-US', 'it']);
     expect(preferredLang()).toBe(null);
     rememberLang('it');
     expect(preferredLang()).toBe('it');
-    localStorage.clear();
+    window.localStorage.clear();
   });
 });

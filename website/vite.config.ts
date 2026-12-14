@@ -6,5 +6,5 @@ import { seoPages } from './seo.config';
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), seoPages()],
-  test: { environment: 'jsdom', globals: true, setupFiles: ['./src/test/setup.ts'], css: false },
+  test: { environment: 'jsdom', environmentOptions: { jsdom: { url: 'http://localhost/' } }, globals: true, setupFiles: ['./src/test/setup.ts'], css: false },
 });

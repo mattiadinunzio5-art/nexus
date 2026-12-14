@@ -79,8 +79,14 @@ class SeriesOut(ORMModel):
 
 
 class ObservationOut(BaseModel):
+    series_id: int
     date: str
     value: float | None
+    source_series_id: str
+    source_label: str
+    source_url: str
+    license_id: str | None
+    license_status: str
 
 
 class SeriesDetailOut(SeriesOut):
