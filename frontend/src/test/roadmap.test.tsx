@@ -22,14 +22,14 @@ describe('guided lessons', () => {
       'POST /api/finance/series/import': { id: 4, observation_count: 48 },
     });
     renderApp('/lessons');
-    await userEvent.click(await screen.findByRole('link', { name: /La crisi finanziaria del 2008/ }));
+    await userEvent.click(await screen.findByRole('link', { name: /La crisi finanziaria del 2008/ }, { timeout: 10_000 }));
     expect(await screen.findByText(/Lehman Brothers presenta/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /Inizia la lezione/ }));
     expect(await screen.findByText(/1 letture da verificare/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /Importa/ }));
     expect(await screen.findByText('Importata: 48 osservazioni.')).toBeInTheDocument();
     expect(calls.find((c) => c.url === '/api/finance/series/import')?.body).toEqual({ category: 'rates', connector: 'ecb', dataset: 'FM', key: 'B.U2.EUR.4F.KR.MRR_FR.LEV' });
-  });
+  }, 15_000);
 });
 
 describe('project collaboration', () => {

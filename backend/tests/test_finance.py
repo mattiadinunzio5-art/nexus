@@ -218,6 +218,7 @@ def test_import_series_api(client, wb_mock):
     assert client.post("/api/finance/series/import", json={"connector": "world-bank", "indicator": "FP.CPI.TOTL.ZG", "country": "ITA"}).status_code == 422
     a = client.get(f"/api/finance/series/{s['id']}/analysis").json()
     assert a["metrics_basis"] == "rates" and a["source"]["unit"] == "annual %"
+    assert a["source"]["license_id"] == "world_bank_wdi" and a["source"]["license_status"] == "verified"
     d = client.get("/api/dashboard").json()["indicators"]
     assert d["available"] and "tempo reale" in d["note"]
     assert client.get("/api/history/timeline?as_of_year=2023").json()["indicators"][0]["last_value"] == 5.6

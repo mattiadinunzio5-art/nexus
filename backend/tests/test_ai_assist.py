@@ -24,6 +24,7 @@ def test_platform_ai_shared_with_daily_limit(client, monkeypatch):
     from nexus.services import ai, credentials
 
     settings = client.app.state.settings
+    settings.ai_token_prices_eur_per_1m = {"fake-1": {"input": 1.0, "output": 1.0}}
     db = client.app.state.database.session_factory()
     try:
         admin = User(email="admin@example.org", display_name="Admin", role="admin")

@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     connector_timeout: float = 6.0
     # Provider AI: "none" finché l'utente non configura volontariamente credenziali.
     ai_provider: str = "none"
+    # Tariffe dichiarate dall'amministratore, EUR per milione di token; chiave = nome modello esatto.
+    # Non vengono forniti valori predefiniti: senza tariffa non si può mostrare una spesa verificata.
+    ai_token_prices_eur_per_1m: dict[str, dict[str, float]] = Field(default_factory=dict)
 
     # Cartella dei dati locali (file importati, cache dei connettori, chiave segreta).
     data_dir: Path = Field(default=PROJECT_ROOT / "data")

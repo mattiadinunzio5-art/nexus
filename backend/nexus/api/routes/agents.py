@@ -42,7 +42,8 @@ def get_platform(db: DB, admin: AdminUser) -> dict:
 
 @router.put("/ai/platform", summary="Condividi il tuo provider AI con tutti gli utenti, con un limite giornaliero ciascuno")
 def put_platform(data: PlatformAIIn, db: DB, admin: AdminUser, settings: AppSettings) -> dict:
-    return ai.set_platform(db, admin, settings, data.enabled, data.provider, data.daily_limit, data.total_daily_limit)
+    return ai.set_platform(db, admin, settings, data.enabled, data.provider, data.daily_limit, data.total_daily_limit,
+                           data.daily_budget_eur, data.user_daily_budget_eur)
 
 
 @router.post("/research/runs", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED,

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from ..api.schemas_finance import CompareIn, Preset, SeriesDetailOut, SeriesImportIn, SeriesOut, SeriesUpdate
 from ..core.config import Settings
 from ..core.errors import ConfirmationRequiredError, ValidationFailedError
+from ..core import licenses
 from ..database.base import utcnow
 from ..finance import analytics, connectors
 from ..models import ConnectorState, Observation, Series, User
@@ -214,7 +215,10 @@ def to_out(db: Session, s: Series, detail: bool = False) -> SeriesOut | SeriesDe
     base["library"] = library.is_library(db, s.owner_id)
     base.update(last_value=last.value if last else None, last_date=last.date if last else None)
     if detail:
-        base["observations"] = [{"date": o.date, "value": o.value} for o in s.observations]
+        base["observations"] = [{"series_id": s.id, "date": o.date, "value": o.value,
+                                 "source_series_id": s.source_series_id, "source_label": s.source_label,
+                                 "source_url": s.source_url, "license_id": base["license_id"],
+                                 "license_status": base["license_status"]} for o in s.observations]
         return SeriesDetailOut(**base)
     return SeriesOut(**base)
 
@@ -255,7 +259,11 @@ def analyze(db: Session, user: User, series_id: int, ma: list[int], return_kind:
     except analytics.AnalysisError as exc:
         raise ValidationFailedError(str(exc)) from exc
     res["metrics_basis"] = "levels" if level else "rates"
-    res["source"] = {"label": s.source_label, "url": s.source_url, "unit": s.unit, "frequency": s.frequency,
+    license_id = licenses.for_series(s.source_url, s.source_series_id)
+    res["source"] = {"label": s.source_label, "url": s.source_url, "series_id": s.source_series_id,
+                     "license_id": license_id,
+                     "license_status": licenses.license_status(license_id, s.license_note, trusted_origin=s.connector != "upload"),
+                     "unit": s.unit, "frequency": s.frequency,
                      "last_updated": s.source_last_updated, "retrieved_at": s.retrieved_at.isoformat() if s.retrieved_at else None}
     return res
 

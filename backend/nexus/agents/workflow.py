@@ -848,6 +848,7 @@ class Runner:
         doc_ids = self.run.options.get("document_ids") or (sorted(scope["document"]) if scope and scope["document"] else None)
         per_doc: Counter = Counter()
         doc_class: dict[int, str] = {}
+        doc_license: dict[int, dict] = {}
 
         def source_class(document_id: int) -> str:
             if document_id not in doc_class:
@@ -859,14 +860,29 @@ class Runner:
                 doc_class[document_id] = (src.evidence_class or classify_evidence(src)) if src is not None else ""
             return doc_class[document_id]
 
+        def document_license(document_id: int) -> dict:
+            if document_id not in doc_license:
+                from ..core import licenses
+                from ..models import Document
+
+                d = self.db.get(Document, document_id)
+                license_id = licenses.for_document(d.origin, d.origin_url) if d else None
+                status = licenses.license_status(license_id, d.license_note, trusted_origin=d.origin == "gutenberg") if d else "not_declared"
+                doc_license[document_id] = {"license_id": license_id, "license_status": status,
+                                            "origin": d.origin if d else "", "origin_url": d.origin_url if d else ""}
+            return doc_license[document_id]
+
         def add(p, cap: int, total: int = MAX_PASSAGES) -> None:
             if p.chunk_id in seen_chunks or len(seen_chunks) >= total or per_doc[p.document_id] >= cap:
                 return
             seen_chunks.add(p.chunk_id)
             per_doc[p.document_id] += 1
+            license_info = document_license(p.document_id)
+            license_label = f"licenza {license_info['license_id']} ({license_info['license_status']})" if license_info["license_id"] else f"licenza {license_info['license_status']}"
             evidence.append({"kind": "passage", "label": f"{p.document_title}, {p.locator}".strip(", "), "text": p.text[:PASSAGE_CHARS],
                              "doc_title": p.document_title, "source_class": source_class(p.document_id),
-                             "ref": {"chunk_id": p.chunk_id, "document_id": p.document_id}, "source": p.source_label,
+                             "ref": {"chunk_id": p.chunk_id, "document_id": p.document_id}, "source": f"{p.source_label} — {license_label}",
+                             "provenance": license_info,
                              "injection_flag": p.injection_flag})
 
         self.mem("ricerca: inizio")
@@ -985,6 +1001,7 @@ class Runner:
         return scope
 
     def _series_evidence(self, s: Series, window: tuple[int, int] | None = None) -> dict:
+        from ..core import licenses
         from ..models import Observation
 
         # Tuple leggere invece degli oggetti ORM (una serie giornaliera ne ha decine di migliaia).
@@ -1026,8 +1043,18 @@ class Runner:
                     stats["window"] = {"from": window[0], "to": window[1], "values": [[d, v] for d, v in vals]}
         except analytics.AnalysisError as exc:
             parts, stats = [f"{s.name}: statistiche non calcolabili ({exc})"], {}
-        return {"kind": "series", "label": f"Serie: {s.name}", "text": "; ".join(parts), "ref": {"series_id": s.id},
-                "source": s.source_label + (f" (aggiornamento fonte {s.source_last_updated})" if s.source_last_updated else ""),
+        license_id = licenses.for_series(s.source_url, s.source_series_id)
+        license_status = licenses.license_status(license_id, s.license_note, trusted_origin=s.connector != "upload")
+        provenance = {"connector": s.connector, "source_series_id": s.source_series_id, "source_url": s.source_url,
+                      "license_id": license_id, "license_status": license_status, "retrieved_at": s.retrieved_at.isoformat() if s.retrieved_at else None}
+        origin_text = f"{s.source_label}; identificativo {s.source_series_id or 'non dichiarato'}"
+        if s.source_url:
+            origin_text += f"; {s.source_url}"
+        origin_text += f"; licenza {license_id or 'non registrata'} ({license_status})"
+        if s.source_last_updated:
+            origin_text += f" (aggiornamento fonte {s.source_last_updated})"
+        return {"kind": "series", "label": f"Serie: {s.name}", "text": "; ".join(parts), "ref": {"series_id": s.id, "source_series_id": s.source_series_id},
+                "source": origin_text, "provenance": provenance,
                 "stats": stats, "missing": s.missing_count, "injection_flag": False}
 
     def evidence_block(self, evidence: list[dict], kinds: set[str] | None = None, chars: int | None = None,

@@ -51,7 +51,7 @@ describe('online version (Supabase accounts)', () => {
 describe('public demo (no account)', () => {
   it('opens the read-only demo from the login screen and sends the demo token', async () => {
     session = null;
-    localStorage.clear();
+    window.localStorage.clear();
     const demoUser = { id: 9, email: 'demo@nexus-demo.invalid', display_name: 'Visitatore demo', role: 'user', plan: 'free', is_local: false };
     const { fetchMock } = mockApi({
       'GET /api/auth/config': { mode: 'supabase', allow_registration: false, demo: true, supabase_url: 'https://x.supabase.co', supabase_anon_key: 'sb_publishable_x', site_url: 'https://nexus.example' },
