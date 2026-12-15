@@ -114,3 +114,5 @@ Questo repository non contiene una destinazione esterna né credenziali per lo s
 * Nessuna destinazione multimediale esterna è configurata; migrare ora romperebbe riferimenti GitHub raw o URL statici.
 
 Il branch non è stato unito né distribuito. La verifica live Supabase, l'abilitazione password e la migrazione dei media non sono dichiarate risolte dal solo codice.
+
+Aggiornamento 15/12/2026: `social/`, `scripts/instagram` e `scripts/tiktok` sono stati spostati nel repository pubblico `mattiadinunzio5-art/nexus-social`; calendari e attività di pubblicazione puntano ai link raw del nuovo repository. I link raw già usati, fissati a un commit di questo repository, restano validi perché la cronologia non è stata riscritta.

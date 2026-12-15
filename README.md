@@ -131,6 +131,8 @@ nexus/
 └── scripts/            setup, avvio, test, seed, backup, briefing, import dati aperti, test responsive
 ```
 
+Video, calendari e programmi di pubblicazione dei social (Instagram, TikTok, YouTube) sono nel repository separato [mattiadinunzio5-art/nexus-social](https://github.com/mattiadinunzio5-art/nexus-social).
+
 ## Website
 
 The public website lives in [`website/`](website/README.md).
