@@ -93,7 +93,7 @@ def validate_claims(raw: object, evidence: dict[str, dict]) -> tuple[list[dict],
                 ctype = "hypothesis"
                 note = "Declassata: presentata come fatto ma senza evidenze valide. " + note
                 issues.append(f"Affermazione {i}: 'fatto' senza evidenze → ipotesi.")
-            elif eff < MIN_FACT_COVERAGE:
+            elif eff < MIN_FACT_COVERAGE and not _series_figures_match(text, [evidence[e] for e in valid]):
                 ctype = "interpretation"
                 note = "Declassata: il testo non corrisponde abbastanza alle evidenze citate. " + note
                 issues.append(f"Affermazione {i}: 'fatto' poco aderente alle evidenze → interpretazione.")
@@ -109,3 +109,25 @@ def _other_language(claim: str, sources: list[str]) -> bool:
     from .completeness import is_english
 
     return bool(sources) and not is_english(claim) and all(is_english(t[:2000]) for t in sources)
+
+
+def _series_figures_match(claim: str, cited: list[dict]) -> bool:
+    """Un fatto sui valori di una serie (es. «il PIL pro capite passò da 4.498 a 6.371») si giudica sulle cifre, non sulle
+    parole: l'etichetta della serie è in inglese («GDP per capita») e il testo della serie è fatto di numeri. Se tutte
+    le cifre della frase (almeno due, anni esclusi) sono valori delle serie citate, la frase non si declassa."""
+    from .workflow import _derived_only, _figures
+
+    series = [e for e in cited if e.get("kind") == "series"]
+    if not series:
+        return False
+    vals = [x for e in series for _, x in ((e.get("stats") or {}).get("window") or {}).get("values") or [] if x is not None]
+    vals += [w for e in series for w, _ in _figures(e.get("text", ""))]
+    figs = [(v, pos) for v, pos in _figures(claim) if not 1800 <= v <= 2100]
+    if len(figs) < 2 or not vals:
+        return False
+    plain = [v for v, pos in figs if "%" not in claim[pos:pos + 12]]
+    if not plain or not all(any(abs(w - v) <= max(abs(v) * 0.001, 0.0001) for w in vals) for v in plain):
+        return False
+    pct = [(v, pos) for v, pos in figs if "%" in claim[pos:pos + 12]]
+    return not pct or _derived_only({"reason": "%"}, {"text": claim, "evidence": ["S"]},
+                                    {"S": {"text": " ".join(str(x) for x in vals)}})

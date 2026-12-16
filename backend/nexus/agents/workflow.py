@@ -202,12 +202,16 @@ def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
         ev.sort(key=lambda i: {"primary": 0, "": 1, "secondary": 2}.get(cls.get(i, ""), 1))
         c["evidence"] = ev
         passages = [i for i in ev if i in cls and evidence_kind(evidence, i) == "passage"]
-        secondary_only = has_primary and passages and all(cls[i] == "secondary" for i in passages)
+        # Una fonte secondaria che l'utente ha verificato sull'originale (scheda «verificata») vale come riscontro: il
+        # dato non resta «da verificare» per sempre quando la fonte primaria non è reperibile (es. la tabella del CRS
+        # con i dati USAID per paese).
+        checked = passages and all(next((e.get("source_verified") for e in evidence if e["id"] == i), False) for i in passages)
+        secondary_only = has_primary and passages and all(cls[i] == "secondary" for i in passages) and not checked
         # Fonti senza classificazione ed eventi della cronologia valgono come secondarie: un fatto che poggia solo su di
         # loro non è documentato (le serie sono dati, non contano).
         cited = [i for i in ev if evidence_kind(evidence, i) in ("passage", "event", "series")]
         weak_only = (has_primary and cited and not any(evidence_kind(evidence, i) == "series" for i in cited)
-                     and all(cls.get(i, "") != "primary" for i in cited))
+                     and all(cls.get(i, "") != "primary" for i in cited) and not checked)
         if secondary_only and c.get("type") != "missing" and _ORDER.search(c.get("text", "")):
             c["_drop"] = True  # «svalutò prima di Italia e Regno Unito» da un'enciclopedia, contro le fonti primarie: si toglie
             flagged += 1
@@ -903,6 +907,7 @@ class Runner:
         doc_ids = self.run.options.get("document_ids") or (sorted(scope["document"]) if scope and scope["document"] else None)
         per_doc: Counter = Counter()
         doc_class: dict[int, str] = {}
+        doc_verified: dict[int, bool] = {}
         doc_license: dict[int, dict] = {}
 
         def source_class(document_id: int) -> str:
@@ -913,6 +918,7 @@ class Runner:
                 d = self.db.get(Document, document_id)
                 src = self.db.get(Source, d.source_id) if d is not None and d.source_id else None
                 doc_class[document_id] = (src.evidence_class or classify_evidence(src)) if src is not None else ""
+                doc_verified[document_id] = bool(src is not None and src.verification_status in ("verified_user", "verified_registry"))
             return doc_class[document_id]
 
         def document_license(document_id: int) -> dict:
@@ -936,6 +942,7 @@ class Runner:
             license_label = f"licenza {license_info['license_id']} ({license_info['license_status']})" if license_info["license_id"] else f"licenza {license_info['license_status']}"
             evidence.append({"kind": "passage", "label": f"{p.document_title}, {p.locator}".strip(", "), "text": p.text[:PASSAGE_CHARS],
                              "doc_title": p.document_title, "source_class": source_class(p.document_id),
+                             "source_verified": doc_verified.get(p.document_id, False),
                              "ref": {"chunk_id": p.chunk_id, "document_id": p.document_id}, "source": f"{p.source_label} — {license_label}",
                              "provenance": license_info,
                              "injection_flag": p.injection_flag})

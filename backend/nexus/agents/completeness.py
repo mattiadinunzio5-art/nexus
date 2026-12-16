@@ -205,7 +205,11 @@ _NEG_REPORT = re.compile(r"\b(?:non|né|ne)\s+(?:(?:lo|la|li|le|ne|ci|vi|si)\s+)
                          r"document|chiarisc|dettagli|quantific|dic[eo]|dicon|citan|cita\b|tratt|riguard|copr|present|registr|"
                          r"rend\w* possibil|danno|dà|da conto|attest|riferisc|mostran?o (?:i|il|la|le|gli) dat)", re.I)
 _NEG_STATE = re.compile(r"\bnon (?:sono|è|risulta|risultano|vengono|viene) (?:\w+ ){0,2}?(?:riportat|disponibil|present|fornit|"
-                        r"indicat|document|specificat|quantificat|precisat)", re.I)
+                        r"indicat|document|specificat|quantificat|precisat)|"
+                        # «rimangono non documentati», «restano sconosciuti», «restano privi di riscontro»
+                        r"\b(?:rimang\w+|rest\w+|risult\w+|appai\w+|sono|è) (?:\w+ ){0,2}?(?:non (?:documentat|riportat|attestat|"
+                        r"quantificat|specificat|chiarit|disponibil|reperibil|ricostruibil|coperti)|sconosciut|ignot|privi di|"
+                        r"priv[oa] di|scoperti|da (?:documentare|chiarire|ricostruire))", re.I)
 
 
 # «(il rapporto) non fornisce dati», «non riportano cifre»: verbo al presente (un fatto storico è al passato: «il governo
