@@ -53,7 +53,7 @@ describe('discovery intelligence', () => {
         result: { synthesis: { text: 'L’archivio non contiene ancora abbastanza materiale.', executor: 'local', references: [] }, leads: [] },
         limits: { max_seconds: 120, max_items: 60, max_llm_calls: 0, provider: 'none' }, llm_calls: 0, elapsed_ms: 10, error: null, created_at: '2026-11-07T10:00:00Z',
       },
-      'GET /api/discovery/sessions': [],
+      'GET /api/discovery/sessions': [{ id: 5, mode: 'autonomous', query: '', status: 'completed', created_at: '2026-11-07T10:00:00Z' }],
     });
     renderApp('/discovery');
     expect(await screen.findByText(/L'archivio è vuoto/)).toBeInTheDocument();
@@ -61,6 +61,34 @@ describe('discovery intelligence', () => {
     expect(await screen.findByText(/non contiene ancora abbastanza materiale/)).toBeInTheDocument();
     expect(calls.find((c) => c.method === 'POST' && c.url === '/api/discovery/sessions')?.body).toEqual({ mode: 'autonomous', query: '' });
     expect(screen.getByText(/AI non configurata: sintesi locale/)).toBeInTheDocument();
+  });
+
+  it('Analizza starts a guided session in the active project and opens that result', async () => {
+    localStorage.setItem('nexus.scope', JSON.stringify({ projectId: 17, projectTitle: 'Shock petroliferi', mode: 'project' }));
+    const query = 'Relazione tra inflazione e PIL, Italia 1973–1982';
+    const session = {
+      id: 5, mode: 'guided', query, status: 'completed', cursor: 6, steps_total: 6,
+      plan: ['Comprensione della domanda'], steps: [], scope: {},
+      result: { synthesis: { text: 'Risultato della sessione richiesta.', executor: 'local', references: [] }, leads: [] },
+      limits: { max_seconds: 120, max_items: 60, max_llm_calls: 0, provider: 'none' }, llm_calls: 0, elapsed_ms: 10, error: null,
+      created_at: '2026-11-07T10:00:00Z',
+    };
+    const { calls } = mockApi({
+      'GET /api/notifications': [],
+      'GET /api/discovery/overview': { connections: 0, connections_new: 0, hypotheses: 0, hypotheses_by_status: {}, anomalies_open: 0,
+        running: [], latest_connections: [], latest_hypotheses: [], latest_anomalies: [], archive: { events: 0, series: 0, entities: 0 } },
+      'POST /api/discovery/sessions': session,
+      'GET /api/discovery/sessions/5': session,
+      'GET /api/discovery/sessions': [session],
+    });
+    renderApp('/discovery');
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Domanda di discovery' }), query);
+    await userEvent.click(screen.getByRole('button', { name: 'Analizza' }));
+    expect(await screen.findByText('Risultato della sessione richiesta.')).toBeInTheDocument();
+    expect(calls.find((c) => c.method === 'POST' && c.url === '/api/discovery/sessions')?.body)
+      .toEqual({ mode: 'guided', query, project_id: 17 });
+    expect(calls.some((c) => c.url.includes('/api/discovery/overview?project_id=17'))).toBe(true);
+    localStorage.removeItem('nexus.scope');
   });
 
   it('connection detail shows evidence and caveats and saves to the graph only as a hypothesis', async () => {

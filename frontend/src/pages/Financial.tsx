@@ -25,6 +25,15 @@ import { safeHref } from '../lib/safeUrl';
 const CONNECTORS = { 'world-bank': 'World Bank', eurostat: 'Eurostat', ecb: 'BCE (ECB Data Portal)', istat: 'ISTAT', owid: 'Our World in Data', fred: 'FRED' } as const;
 const pct = (v: unknown) => (typeof v === 'number' ? `${formatNumber(v * 100, 4)}%` : '—');
 
+function inferredWorldBankCategory(indicator: string): string | undefined {
+  const code = indicator.trim().toUpperCase();
+  if (code.startsWith('NY.GDP.DEFL.')) return 'inflation'; // deflatore del PIL
+  if (code.startsWith('NY.GDP.')) return 'gdp';
+  if (code.startsWith('FP.CPI.')) return 'inflation';
+  if (code.startsWith('SL.UEM.')) return 'unemployment';
+  return undefined;
+}
+
 function ImportPanel({ onDone }: { onDone: (id: number) => void }) {
   const presets = useAsync(() => api.presets(), []);
   const [mode, setMode] = useStickyState<'preset' | 'custom' | 'csv'>('financial.import.mode', 'preset');
@@ -97,8 +106,14 @@ function ImportPanel({ onDone }: { onDone: (id: number) => void }) {
       {mode === 'custom' && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Field label="Fonte"><Select {...bind('connector')}>{Object.entries(CONNECTORS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
-          <Field label="Categoria"><Select {...bind('category')}>{categoryOptions}</Select></Field>
-          {c.connector === 'world-bank' && <><Field label="Codice indicatore" hint="es. FP.CPI.TOTL.ZG"><Input {...bind('indicator')} /></Field><Field label="Paese (ISO3)" hint="es. ITA, DEU, USA"><Input {...bind('country')} /></Field></>}
+          <Field label="Categoria" hint={c.connector === 'world-bank' && inferredWorldBankCategory(c.indicator) ? 'Dedotta dal codice World Bank.' : undefined}>
+            <Select {...bind('category')} disabled={c.connector === 'world-bank' && !!inferredWorldBankCategory(c.indicator)}>{categoryOptions}</Select>
+          </Field>
+          {c.connector === 'world-bank' && <><Field label="Codice indicatore" hint="es. FP.CPI.TOTL.ZG"><Input value={c.indicator} onChange={(e) => {
+            const indicator = e.target.value;
+            const inferred = inferredWorldBankCategory(indicator);
+            setC({ ...c, indicator, ...(inferred ? { category: inferred } : {}) });
+          }} /></Field><Field label="Paese (ISO3)" hint="es. ITA, DEU, USA"><Input {...bind('country')} /></Field></>}
           {c.connector === 'fred' && <Field label="ID serie FRED" hint="es. UNRATE"><Input {...bind('series_id')} /></Field>}
           {c.connector === 'owid' && <><Field label="Slug del grafico" hint="dall'URL ourworldindata.org/grapher/…"><Input {...bind('slug')} /></Field><Field label="Paese / entità" hint="es. Italy"><Input {...bind('entity')} /></Field></>}
           {c.connector === 'ecb' && <><Field label="Dataflow" hint="es. FM, ICP, EXR"><Input {...bind('dataset')} /></Field><Field label="Chiave della serie" hint="es. M.U2.N.000000.4.ANR — dal portale data.ecb.europa.eu"><Input {...bind('key')} /></Field></>}

@@ -18,6 +18,7 @@ import { formatDateTime } from '../lib/format';
 import { errorText } from '../lib/forms';
 import { useAsync } from '../lib/useAsync';
 import { useContextPanel } from '../state/AppState';
+import { useScope } from '../state/Scope';
 
 // --- Elementi comuni ------------------------------------------------------------------------------
 
@@ -135,17 +136,18 @@ function List({ items }: { items: string[] }) {
 // --- Panoramica ------------------------------------------------------------------------------------
 
 export function DiscoveryDashboardPage() {
-  const o = useAsync(() => api.discoveryOverview(), []);
+  const { projectId } = useScope();
+  const o = useAsync(() => api.discoveryOverview(projectId ?? undefined), [projectId]);
   const nav = useNavigate();
   const [q, setQ] = useStickyState('discovery.q', '');
   const { busy, run, view } = useAction();
   return (
     <Shell title="Discovery Intelligence" description="Connessioni, ipotesi, anomalie, catene causali e scenari costruiti sul tuo archivio, con evidenze e fonti.">
-      <form className="mb-5 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (q.trim()) nav(`/discovery/search?q=${encodeURIComponent(q.trim())}`); }}>
+      <form className="mb-5 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (q.trim()) void run(async () => { const s = await api.startDiscovery('guided', q.trim(), projectId); nav(`/discovery/search?session=${s.id}`); }); }}>
         <Input aria-label="Domanda di discovery" value={q} onChange={(e) => setQ(e.target.value)} className="min-w-64 flex-1"
           placeholder="Es. connessioni tra le crisi finanziarie del Novecento e il sistema monetario internazionale" />
-        <Button type="submit" variant="primary" disabled={!q.trim()}><Search className="size-4" aria-hidden /> Analizza</Button>
-        <Button disabled={busy} onClick={() => run(async () => { const s = await api.startDiscovery('autonomous'); nav(`/discovery/search?session=${s.id}`); })}>
+        <Button type="submit" variant="primary" disabled={!q.trim() || busy}><Search className="size-4" aria-hidden /> Analizza</Button>
+        <Button disabled={busy} onClick={() => run(async () => { const s = await api.startDiscovery('autonomous', '', projectId); nav(`/discovery/search?session=${s.id}`); })}>
           <Play className="size-4" aria-hidden /> Discovery autonoma
         </Button>
       </form>
@@ -292,13 +294,18 @@ function SessionView({ id, onChange }: { id: number; onChange: () => void }) {
 export function DiscoverySearchPage() {
   const [params, setParams] = useSearchParams();
   const [qDraft, setQ] = useDraft('discovery.search.q', '');
-  const q = params.get('q') && !qDraft ? params.get('q')! : qDraft;
-  const sessions = useAsync(() => api.discoverySessions(), []);
-  const selected = Number(params.get('session')) || sessions.data?.[0]?.id;
+  const { projectId } = useScope();
+  const q = params.has('q') ? params.get('q')! : qDraft;
+  const sessions = useAsync(() => api.discoverySessions(undefined, projectId ?? undefined), [projectId]);
+  // Una nuova domanda non deve mostrare come se fosse il risultato una sessione precedente,
+  // né deve aprire un risultato appartenente a un altro progetto.
+  const requestedSession = Number(params.get('session')) || undefined;
+  const requestedIsInScope = !!requestedSession && !!sessions.data?.some((s) => s.id === requestedSession);
+  const selected = requestedIsInScope ? requestedSession : (!requestedSession && !params.has('q') ? sessions.data?.[0]?.id : undefined);
   const { busy, run, view } = useAction();
   function start(e: FormEvent) {
     e.preventDefault();
-    void run(async () => { const s = await api.startDiscovery('guided', q); setParams({ session: String(s.id) }); await sessions.reload(); });
+    void run(async () => { const s = await api.startDiscovery('guided', q, projectId); setParams({ session: String(s.id) }); await sessions.reload(); });
   }
   return (
     <Shell title="Discovery Search" description="Fai una domanda complessa: NEXUS individua l'ambito nel tuo archivio, cerca connessioni, anomalie e catene causali, genera ipotesi e scrive una sintesi.">
@@ -307,12 +314,13 @@ export function DiscoverySearchPage() {
           placeholder="Individua le connessioni tra le crisi finanziarie del Novecento e le trasformazioni del sistema monetario internazionale" />
         <div className="flex flex-wrap gap-2">
           <Button type="submit" variant="primary" disabled={busy || !q.trim()}><Search className="size-4" aria-hidden /> Avvia l'analisi guidata</Button>
-          <Button disabled={busy} onClick={() => run(async () => { const s = await api.startDiscovery('autonomous'); setParams({ session: String(s.id) }); await sessions.reload(); })}>
+          <Button disabled={busy} onClick={() => run(async () => { const s = await api.startDiscovery('autonomous', '', projectId); setParams({ session: String(s.id) }); await sessions.reload(); })}>
             <Play className="size-4" aria-hidden /> Avvia la discovery autonoma
           </Button>
         </div>
         {view}
       </form>
+      {requestedSession && sessions.data && !requestedIsInScope && <p role="alert" className="mb-3 text-sm text-warn">La sessione selezionata non appartiene all’ambito corrente. Scegli una sessione del progetto attivo oppure cambia progetto.</p>}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_280px]">
         <div>{selected ? <SessionView key={selected} id={selected} onChange={() => void sessions.reload()} /> : <EmptyState>Nessuna sessione: scrivi una domanda o avvia la discovery autonoma.</EmptyState>}</div>
         <Card title="Sessioni">
