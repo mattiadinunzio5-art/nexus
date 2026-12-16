@@ -212,6 +212,25 @@ def test_autonomous_session_with_empty_archive_reports_limits(client):
     assert client.post("/api/discovery/sessions", json={"mode": "guided", "query": " "}).status_code == 422
 
 
+def test_discovery_sessions_and_overview_are_scoped_to_project(client, db, user):
+    project = client.post("/api/projects", json={"title": "Ricerca isolata"}).json()
+    previous = client.post("/api/discovery/sessions", json={"mode": "autonomous"}).json()
+    series = _series(db, user, "Inflazione Italia", [2, 3, 4], category="inflation")
+    assert client.post(f"/api/projects/{project['id']}/items", json={"item_type": "series", "item_id": series.id}).status_code == 201
+
+    scoped = client.post("/api/discovery/sessions", json={
+        "mode": "guided", "query": "inflazione Italia", "project_id": project["id"],
+    }).json()
+    assert scoped["limits"]["project_id"] == project["id"]
+    assert previous["id"] not in {s["id"] for s in client.get(f"/api/discovery/sessions?project_id={project['id']}").json()}
+    assert [s["id"] for s in client.get(f"/api/discovery/sessions?project_id={project['id']}").json()] == [scoped["id"]]
+
+    overview = client.get(f"/api/discovery/overview?project_id={project['id']}").json()
+    assert overview["archive"] == {"events": 0, "series": 1, "entities": 0}
+    assert overview["connections"] == overview["hypotheses"] == overview["anomalies_open"] == 0
+    assert client.get("/api/discovery/overview?project_id=999999").status_code == 404
+
+
 def test_session_pause_resume_and_stop(client, db, user):
     s = DiscoverySession(owner_id=user.id, mode="autonomous", status="running", limits={"max_seconds": 60, "max_llm_calls": 0, "max_items": 10})
     db.add(s)

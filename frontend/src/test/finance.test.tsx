@@ -62,6 +62,31 @@ describe('financial pages', () => {
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ connector: 'world-bank', category: 'inflation', indicator: 'FP.CPI.TOTL.ZG', country: 'ITA' });
   });
 
+  it('classifies a known World Bank GDP indicator instead of keeping the default inflation category', async () => {
+    const gdp = { ...series, name: 'GDP growth (annual %) — Italy', category: 'gdp' };
+    const { calls } = mockApi({
+      'GET /api/notifications': [],
+      'GET /api/finance/series': [],
+      'GET /api/finance/presets': [],
+      'POST /api/finance/series/import': gdp,
+    });
+    renderApp('/financial');
+    await userEvent.click(await screen.findByRole('button', { name: 'Importa serie' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Da fonte aperta' }));
+    const indicator = screen.getByText('Codice indicatore').parentElement?.querySelector('input');
+    const country = screen.getByText('Paese (ISO3)').parentElement?.querySelector('input');
+    await userEvent.type(indicator!, 'NY.GDP.MKTP.KD.ZG');
+    await userEvent.type(country!, 'ITA');
+    expect(indicator).toHaveValue('NY.GDP.MKTP.KD.ZG');
+    expect(screen.getAllByRole('combobox').find((el) => (el as HTMLSelectElement).disabled)).toHaveValue('gdp');
+    await userEvent.click(screen.getAllByRole('button', { name: 'Importa serie' }).at(-1)!);
+    expect(await screen.findByRole('status')).toHaveTextContent('Importata «GDP growth');
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      connector: 'world-bank', category: 'gdp', indicator: 'NY.GDP.MKTP.KD.ZG', country: 'ITA',
+      series_id: '', slug: '', entity: '', dataset: '', filters: {}, key: '',
+    });
+  });
+
   it('surfaces the explicit-resampling requirement when comparing', async () => {
     mockApi({
       'GET /api/notifications': [],

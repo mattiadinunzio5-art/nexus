@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from nexus.finance import analytics, connectors
+from nexus.api.schemas_finance import SeriesImportIn
 
 
 def fetcher(tmp_path, handler):
@@ -39,6 +40,21 @@ def test_parse_period():
     for bad in ("2020-13", "20x0", "2021-02-30", ""):
         with pytest.raises((connectors.ConnectorError, ValueError)):
             connectors.parse_period(bad)
+
+
+@pytest.mark.parametrize(("indicator", "given", "expected"), [
+    ("NY.GDP.MKTP.KD.ZG", "inflation", "gdp"),
+    ("FP.CPI.TOTL.ZG", "gdp", "inflation"),
+    ("SL.UEM.TOTL.ZS", "other", "unemployment"),
+])
+def test_world_bank_indicator_controls_known_category(indicator, given, expected):
+    parsed = SeriesImportIn(connector="world-bank", indicator=indicator, country="ITA", category=given)
+    assert parsed.category == expected
+
+
+def test_unknown_world_bank_indicator_keeps_user_category():
+    parsed = SeriesImportIn(connector="world-bank", indicator="CUSTOM.INDICATOR", country="ITA", category="other")
+    assert parsed.category == "other"
 
 
 def test_world_bank_parsing(tmp_path):

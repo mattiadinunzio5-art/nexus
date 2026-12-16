@@ -14,7 +14,7 @@ from ..database.base import utcnow
 from ..database.session import Database
 from ..discovery import causal, core, foresight, hypotheses as hy, kg
 from ..models import (DiscoveryAnalysis, DiscoveryAnomaly, DiscoveryConnection, DiscoveryHypothesis, DiscoverySession, Entity,
-                      HistoricalEvent, Series, User)
+                      HistoricalEvent, ProjectItem, Series, User)
 from . import activity, ai, graph, notifications, quotas
 
 
@@ -106,11 +106,22 @@ def run_in_background(database: Database, settings: Settings, session_id: int) -
             db.commit()
 
 
-def list_sessions(db: Session, user: User, limit: int = 30, origin: str = "mine") -> list[DiscoverySession]:
+def list_sessions(db: Session, user: User, limit: int = 30, origin: str = "mine", project_id: int | None = None) -> list[DiscoverySession]:
     owner = _owner(db, user, origin)
     if owner is None:
         return []
-    return list(db.scalars(select(DiscoverySession).where(DiscoverySession.owner_id == owner).order_by(DiscoverySession.id.desc()).limit(limit)))
+    if project_id is not None:
+        from . import sharing
+
+        sharing.require(db, user, project_id, "viewer")
+    stmt = select(DiscoverySession).where(DiscoverySession.owner_id == owner).order_by(DiscoverySession.id.desc())
+    if project_id is None:
+        stmt = stmt.limit(limit)
+    rows = db.scalars(stmt)
+    sessions = list(rows)
+    if project_id is not None:
+        sessions = [s for s in sessions if (s.limits or {}).get("project_id") == project_id]
+    return sessions[:limit]
 
 
 def get_session(db: Session, user: User, sid: int) -> DiscoverySession:
@@ -138,9 +149,39 @@ def control(db: Session, user: User, sid: int, action: str) -> DiscoverySession:
 # --- Panoramica -----------------------------------------------------------------------------------
 
 
-def overview(db: Session, user: User) -> dict:
+def overview(db: Session, user: User, project_id: int | None = None) -> dict:
+    session_ids: list[int] | None = None
+    archive: dict[str, int] | None = None
+    if project_id is not None:
+        from . import sharing
+
+        sharing.require(db, user, project_id, "viewer")
+        session_ids = [s.id for s in db.scalars(select(DiscoverySession).where(DiscoverySession.owner_id == user.id))
+                       if (s.limits or {}).get("project_id") == project_id]
+        archive = {kind: 0 for kind in ("events", "series", "entities")}
+        for kind, n in db.execute(select(ProjectItem.item_type, func.count()).where(ProjectItem.project_id == project_id)
+                                  .group_by(ProjectItem.item_type)):
+            key = {"event": "events", "series": "series", "entity": "entities"}.get(kind)
+            if key is not None:
+                archive[key] = n
+
     def count(model, *cond):
-        return db.scalar(select(func.count()).select_from(model).where(model.owner_id == user.id, *cond)) or 0
+        filters = [model.owner_id == user.id, *cond]
+        if session_ids is not None:
+            filters.append(model.session_id.in_(session_ids))
+        return db.scalar(select(func.count()).select_from(model).where(*filters)) or 0
+
+    def latest(model, *cond, order_by=None):
+        filters = [model.owner_id == user.id, *cond]
+        if session_ids is not None:
+            filters.append(model.session_id.in_(session_ids))
+        sort = order_by if order_by is not None else model.id.desc()
+        return list(db.scalars(select(model).where(*filters).order_by(sort).limit(5)))
+
+    running_stmt = select(DiscoverySession).where(DiscoverySession.owner_id == user.id,
+                                                    DiscoverySession.status.in_(("queued", "running", "paused")))
+    if session_ids is not None:
+        running_stmt = running_stmt.where(DiscoverySession.id.in_(session_ids))
 
     return {
         "connections": count(DiscoveryConnection), "connections_new": count(DiscoveryConnection, DiscoveryConnection.status == "new"),
@@ -149,14 +190,11 @@ def overview(db: Session, user: User) -> dict:
                                  for st in ("to_verify", "verifying", "confirmed", "rejected", "inconclusive")},
         "anomalies_open": count(DiscoveryAnomaly, DiscoveryAnomaly.status == "open"),
         "running": [{"id": s.id, "mode": s.mode, "query": s.query, "status": s.status, "cursor": s.cursor, "steps_total": len(core.STEPS[s.mode])}
-                    for s in db.scalars(select(DiscoverySession).where(DiscoverySession.owner_id == user.id, DiscoverySession.status.in_(("queued", "running", "paused"))))],
-        "latest_connections": [connection_out(c) for c in db.scalars(select(DiscoveryConnection).where(DiscoveryConnection.owner_id == user.id)
-                                                                      .order_by(DiscoveryConnection.id.desc()).limit(5))],
-        "latest_hypotheses": [hypothesis_out(h) for h in db.scalars(select(DiscoveryHypothesis).where(DiscoveryHypothesis.owner_id == user.id, DiscoveryHypothesis.archived.is_(False))
-                                                                      .order_by(DiscoveryHypothesis.id.desc()).limit(5))],
-        "latest_anomalies": [anomaly_out(a) for a in db.scalars(select(DiscoveryAnomaly).where(DiscoveryAnomaly.owner_id == user.id, DiscoveryAnomaly.status == "open")
-                                                                  .order_by(DiscoveryAnomaly.relevance.desc()).limit(5))],
-        "archive": {"events": count(HistoricalEvent), "series": count(Series), "entities": count(Entity)},
+                    for s in db.scalars(running_stmt)],
+        "latest_connections": [connection_out(c) for c in latest(DiscoveryConnection)],
+        "latest_hypotheses": [hypothesis_out(h) for h in latest(DiscoveryHypothesis, DiscoveryHypothesis.archived.is_(False))],
+        "latest_anomalies": [anomaly_out(a) for a in latest(DiscoveryAnomaly, DiscoveryAnomaly.status == "open", order_by=DiscoveryAnomaly.relevance.desc())],
+        "archive": archive if archive is not None else {"events": count(HistoricalEvent), "series": count(Series), "entities": count(Entity)},
         "library": _library_overview(db),
     }
 

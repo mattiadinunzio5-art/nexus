@@ -446,10 +446,11 @@ export const api = {
   // Discovery Intelligence
   librarySummary: () => request<LibrarySummary>('/library/summary'),
   licenses: () => request<LicenseRegistry>('/licenses'),
-  discoveryOverview: () => request<DiscoveryOverview>('/discovery/overview'),
-  discoverySessions: (origin?: 'mine' | 'library') => request<DiscoverySession[]>(`/discovery/sessions${qs({ origin })}`),
+  discoveryOverview: (projectId?: number) => request<DiscoveryOverview>(`/discovery/overview${qs({ project_id: projectId })}`),
+  discoverySessions: (origin?: 'mine' | 'library', projectId?: number) => request<DiscoverySession[]>(`/discovery/sessions${qs({ origin, project_id: projectId })}`),
   discoverySession: (id: number) => request<DiscoverySession>(`/discovery/sessions/${id}`),
-  startDiscovery: (mode: 'guided' | 'autonomous', query = '') => request<DiscoverySession>('/discovery/sessions', json('POST', { mode, query })),
+  startDiscovery: (mode: 'guided' | 'autonomous', query = '', projectId?: number | null) =>
+    request<DiscoverySession>('/discovery/sessions', json('POST', { mode, query, project_id: projectId ?? undefined })),
   controlDiscovery: (id: number, action: 'pause' | 'resume' | 'stop') => request<DiscoverySession>(`/discovery/sessions/${id}/${action}`, { method: 'POST' }),
   discoveryConnections: (params: { status?: string; kind?: string; session_id?: number; origin?: 'mine' | 'library' } = {}) => request<DiscoveryConnection[]>(`/discovery/connections${qs(params)}`),
   discoveryConnection: (id: number) => request<DiscoveryConnection>(`/discovery/connections/${id}`),
