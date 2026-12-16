@@ -297,3 +297,27 @@ def test_ai_writer_cannot_put_gaps_in_the_analysis_even_if_the_question_asks_wha
     for key in ("criteria_figures", "criteria_gaps", "criteria_one_class", "criteria_meta"):
         assert chk[key].ok, (key, chk[key].detail)
     db.close()
+
+
+# --- Prova del 16/12 dopo la #94 (War Room 42, rapporto 16) ------------------------------------------------------------
+
+def test_correct_percentage_derived_from_series_values_is_not_declassed():
+    from nexus.agents.workflow import _derived_only
+
+    ev = {"E19": {"text": "NELLA FINESTRA 1946–1953: da 10.527 (1947) a 11.303 (1952)",
+                  "stats": {"window": {"values": [["1947", 10527.0], ["1951", 11354.0], ["1952", 11303.0]]}}}}
+    ok = {"evidence": ["E19"], "text": "Nel Regno Unito il PIL pro capite passò da 10.527 nel 1947 a 11.303 nel 1952 (+7,4%)."}
+    wrong = {"evidence": ["E19"], "text": "Nel Regno Unito il PIL pro capite passò da 10.527 nel 1947 a 11.303 nel 1952 (+9,4%)."}
+    reason = {"reason": "La fonte non riporta esplicitamente il calcolo della variazione tra il 1947 e il 1952 (+7,4%)."}
+    assert _derived_only(reason, ok, ev) and not _derived_only(reason, wrong, ev)
+    # un declassamento per un altro motivo (riga sbagliata di una tabella) resta, anche se le cifre sono nella fonte
+    livestock = {"evidence": ["E19"], "text": "Il bestiame complessivo oscillò tra 10.527 e 11.354 milioni di capi."}
+    assert not _derived_only({"reason": "Le cifre sono della riga Poultry, non del totale; nessun aumento complessivo."}, livestock, ev)
+
+
+def test_writer_text_naming_the_claim_classes_is_rejected():
+    from nexus.services.studio import _unfaithful
+
+    src = "[Fatto documentato] Il rapporto del Comitato Harriman stimava le importazioni di grano. [@5, p. 57]"
+    assert "classi" in _unfaithful(src, "Il fatto documentato riportato dal rapporto del Comitato Harriman stimava le importazioni di grano [@5, p. 57].")
+    assert _unfaithful(src, "Secondo il rapporto del Comitato Harriman, le importazioni di grano erano stimate [@5, p. 57].") == ""
