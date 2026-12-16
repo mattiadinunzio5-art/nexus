@@ -1043,6 +1043,29 @@ def _twin_of_unshown(sent: str, claims: list[dict]) -> bool:
     return _near_twin(sent, [c for c in claims if c.get("type") in ("missing", "to_verify")]) is not None
 
 
+def _cite_where_figures_are(claims: list[dict], ev: dict) -> int:
+    """Un'affermazione sui valori di una serie non si cita con un documento che quei valori non li contiene (il PIL
+    attribuito al Foreign Assistance Act): se tutte le cifre sono nelle serie citate, i passaggi senza nessuna di quelle
+    cifre escono dalle citazioni dell'affermazione."""
+    from ..agents.workflow import _figures
+
+    n = 0
+    for c in claims:
+        ids = [i for i in c.get("evidence", []) if i in ev]
+        series = [ev[i] for i in ids if ev[i].get("kind") == "series"]
+        if not series:
+            continue
+        vals = [x for e in series for _, x in ((e.get("stats") or {}).get("window") or {}).get("values") or [] if x is not None]
+        figs = [v for v, pos in _figures(c.get("text", "")) if not 1800 <= v <= 2100 and "%" not in c["text"][pos:pos + 12]]
+        if not figs or not all(any(abs(w - v) <= max(abs(v) * 0.001, 0.0001) for w in vals) for v in figs):
+            continue
+        keep = [i for i in ids if ev[i].get("kind") != "passage"
+                or any(abs(w - v) <= max(abs(v) * 0.001, 0.0001) for w, _ in _figures(ev[i].get("text", "")) for v in figs)]
+        if len(keep) < len(ids):
+            c["evidence"], n = keep, n + 1
+    return n
+
+
 _RANK = {"to_verify": 0, "missing": 0, "hypothesis": 1, "interpretation": 2, "estimate": 3, "documented_fact": 4}
 
 
@@ -1179,6 +1202,7 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
     res = run.result
     claims = [dict(c) for c in res.get("claims", [])]
     one_class(claims)
+    _cite_where_figures_are(claims, ev)
     r = create_report(db, user, ReportCreate(title=f"Ricerca: {run.question[:280]}", project_id=run.project_id), origin=f"research_run:{run.id}")
     r.contains_ai_text = run.mode == "ai"
     no_abstract = ("[Abstract non generato: la sintesi AI non è riuscita o la ricerca è in modalità locale. "

@@ -321,3 +321,45 @@ def test_writer_text_naming_the_claim_classes_is_rejected():
     src = "[Fatto documentato] Il rapporto del Comitato Harriman stimava le importazioni di grano. [@5, p. 57]"
     assert "classi" in _unfaithful(src, "Il fatto documentato riportato dal rapporto del Comitato Harriman stimava le importazioni di grano [@5, p. 57].")
     assert _unfaithful(src, "Secondo il rapporto del Comitato Harriman, le importazioni di grano erano stimate [@5, p. 57].") == ""
+
+
+# --- Prova del 16/12 dopo la #95 (War Room 43, rapporto 17) ------------------------------------------------------------
+
+def test_remaining_undocumented_is_a_gap():
+    assert cp.is_absence("Tuttavia, i dettagli relativi alle proposte di Marshall e le variazioni del PIL pro capite "
+                         "rimangono non documentati nei materiali a disposizione.")
+    assert not cp.is_absence("Il discorso è documentato nel testo ufficiale pubblicato dal Dipartimento di Stato.")
+
+
+def test_series_fact_is_judged_on_its_figures_not_on_english_label():
+    from nexus.agents.guard import validate_claims
+
+    ev = {"E17": {"kind": "series", "text": "GDP per capita — Italy",
+                  "stats": {"window": {"values": [["1947", 4498.0], ["1952", 6371.0]]}}}}
+    ok, _ = validate_claims([{"type": "documented_fact", "evidence": ["E17"],
+                              "text": "In Italia il PIL pro capite passò da 4.498 nel 1947 a 6.371 nel 1952 (+41,6%)."}], ev)
+    bad, _ = validate_claims([{"type": "documented_fact", "evidence": ["E17"],
+                               "text": "In Italia il PIL pro capite passò da 4.498 nel 1947 a 6.900 nel 1952 (+53,4%)."}], ev)
+    assert ok[0]["type"] == "documented_fact" and bad[0]["type"] == "interpretation"
+
+
+def test_user_verified_secondary_source_is_not_left_to_verify():
+    from nexus.agents.workflow import prefer_primary
+
+    ev = [{"id": "E1", "kind": "passage", "source_class": "primary", "text": "speech"},
+          {"id": "E9", "kind": "passage", "source_class": "secondary", "source_verified": True, "text": "France 2,713.6"},
+          {"id": "E10", "kind": "passage", "source_class": "secondary", "text": "France 2,713.6"}]
+    checked = [{"type": "documented_fact", "evidence": ["E9"], "text": "La Francia ricevette 2.713,6 milioni di dollari.", "support": "strong"}]
+    unchecked = [{"type": "documented_fact", "evidence": ["E10"], "text": "La Francia ricevette 2.713,6 milioni di dollari.", "support": "strong"}]
+    prefer_primary(checked, ev)
+    prefer_primary(unchecked, ev)
+    assert checked[0]["type"] == "documented_fact" and unchecked[0]["type"] == "to_verify"
+
+
+def test_series_figures_are_not_cited_with_a_law_that_does_not_contain_them():
+    from nexus.services.studio import _cite_where_figures_are
+
+    ev = {"E2": {"kind": "passage", "text": "Foreign Assistance Act of 1948, Sec. 102 ... $20,000 per annum."},
+          "E17": {"kind": "series", "stats": {"window": {"values": [["1947", 3883.0], ["1952", 7257.0]]}}}}
+    c = [{"type": "documented_fact", "evidence": ["E2", "E17"], "text": "In Germania il PIL pro capite passò da 3.883 a 7.257 (+86,9%)."}]
+    assert _cite_where_figures_are(c, ev) == 1 and c[0]["evidence"] == ["E17"]
