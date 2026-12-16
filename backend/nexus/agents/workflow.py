@@ -353,6 +353,42 @@ def _absence_disproved(chk: dict, claim: dict, ev: dict) -> bool:
     return all(any(abs(w - v) <= max(abs(v) * 0.001, 0.0001) for w in have) for v in figs)
 
 
+_CALC = re.compile(r"calcol|variazion|percentual|%|differenz|crescita|aumento|riduzion|diminuzion|esplicitament", re.I)
+
+
+def _derived_only(chk: dict, claim: dict, ev: dict) -> bool:
+    """Il verificatore declassa per un calcolo («la fonte non riporta esplicitamente +7,4%»), ma ogni cifra della frase è
+    nelle evidenze citate oppure è la variazione percentuale tra due valori che vi compaiono (10.527 → 11.303 = +7,4%):
+    un calcolo corretto sui dati della fonte non rende la frase meno documentata."""
+    if not _CALC.search(str(chk.get("reason", ""))):
+        return False
+    have: list[float] = []
+    for i in claim.get("evidence", []):
+        e = ev.get(i)
+        if not e:
+            continue
+        have += [w for w, _ in _figures(e.get("text", ""))]
+        have += [x for _, x in ((e.get("stats") or {}).get("window") or {}).get("values") or [] if x is not None]
+    if not have:
+        return False
+    text = claim.get("text", "")
+    figs = [(v, pos) for v, pos in _figures(text) if not 1800 <= v <= 2100]
+    if not figs:
+        return False
+    derived = 0
+    for v, pos in figs:
+        if any(abs(w - v) <= max(abs(v) * 0.001, 0.0001) for w in have):
+            continue
+        if "%" in text[pos:pos + 12] and any(a and abs((b - a) / abs(a) * 100 - abs(v)) <= 0.15
+                                              for a in have for b in have if a != b):
+            derived += 1
+            continue
+        return False
+    # Solo se c'è davvero un calcolo da difendere: altrimenti il verificatore ha visto un altro problema (es. una cifra
+    # della riga «pollame» attribuita a tutto il bestiame) e il suo giudizio resta.
+    return derived > 0
+
+
 def _own_month(text: str, pos: int) -> str | None:
     """Il mese della cifra, cercato solo tra la cifra precedente e la successiva: in «10,5% nel maggio 1993 e 8% alla fine
     del 1993» il mese di maggio non appartiene all'8."""
@@ -1437,6 +1473,8 @@ class Runner:
                     c["text"] = fixed
                 if chk.get("verdict") in ("partial", "unsupported") and _absence_disproved(chk, c, ev):
                     continue  # «la fonte non contiene la cifra», ma tutte le cifre ci sono: il verificatore ha letto male
+                if chk.get("verdict") in ("partial", "unsupported") and _derived_only(chk, c, ev):
+                    continue  # solo un calcolo corretto (variazione percentuale) sui valori della fonte
                 if chk.get("verdict") in ("partial", "unsupported"):
                     c["type"] = "to_verify"
                     c["note"] = (f"Verificatore: {str(chk.get('reason', ''))[:400]} " + str(c.get("note", ""))).strip()

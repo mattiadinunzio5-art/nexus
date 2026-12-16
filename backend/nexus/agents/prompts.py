@@ -61,6 +61,11 @@ Per ognuna controlla parola per parola se le evidenze la sostengono ESATTAMENTE:
 - soggetti e azioni come nella fonte, compreso a chi si riferisce un effetto (es. «senza rischio di cambio per la Comunità»
   non è «per l'Italia»), e la direzione (rafforzamento o svalutazione, aumento o calo);
 - nessi causali («determinando», «a causa di») solo se la fonte li scrive: altrimenti «partial»;
+- cifre prese da una tabella: controlla RIGA e COLONNA. La cifra deve riferirsi alla voce della sua riga e all'anno o
+  alla campagna della sua colonna (es. una riga «Poultry» è il pollame, non il totale del bestiame; «1947-48» è una
+  campagna, non l'anno 1947). Se l'affermazione la attribuisce a un totale, a più voci o a un altro anno: «unsupported»;
+- una variazione percentuale calcolata correttamente da due valori presenti nella fonte è sostenuta anche se la fonte
+  non la scrive;
 - ambito e confronto: l'area, i paesi o il periodo a cui la fonte riferisce la cifra o la previsione (es. «dall'Europa
   orientale» non è «nei paesi CEEC»), e il termine di confronto («sotto le stime» non è «sotto il livello prebellico»);
   una condizione per ricevere un aiuto non è un obbligo «imposto»; un paese col nome della fonte («Germany» = Germania);

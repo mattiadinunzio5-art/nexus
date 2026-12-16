@@ -520,6 +520,8 @@ def _content_coverage(db: Session, user: User, r: Report) -> list[CheckItem]:
 
 
 _META_TEXT = re.compile(r"\b(?:altri agenti|gli agenti|l['’]agente|questa affermazione|la tappa|le tappe|synthesizer|historian|skeptic)\b|"
+                        r"\bfatt[oi] documentat[oi]\b|\b(?:come|quale) (?:interpretazione|ipotesi)\b|"
+                        r"\bl['’]interpretazione (?:contenuta|riportata|fornita)\b|"
                         r"\[fonte (?:primaria|secondaria)\]|\((?:E\d+(?:,\s*)?)+\)", re.I)
 _LABEL_LINE = re.compile(r"^\s*-?\s*\[([^\]]+)\]\s*(.+)$")
 
@@ -1368,7 +1370,9 @@ def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> l
     system = ("Sei il redattore di NEXUS, piattaforma di ricerca in storia economica. Scrivi in italiano accademico chiaro. "
               "Usa SOLO le informazioni del testo fornito: niente fatti, nomi, date o cifre nuove. Mantieni ESATTAMENTE ogni marcatore "
               "di citazione nella forma [@123] o [@123, art. 4] accanto alla frase che sostiene, e non aggiungerne altri. Distingui fatti, interpretazioni e "
-              "ipotesi come nel testo. Rispondi solo con il testo della sezione, senza titoli.")
+              "ipotesi come nel testo, ma col tono e non nominando le classi: mai «fatto documentato», «interpretazione», «da verificare» "
+              "o «dato mancante» come etichette nel testo. Non scrivere che cosa manca: le lacune stanno solo nei Limiti. "
+              "Rispondi solo con il testo della sezione, senza titoli.")
     plan = [("analysis", "Riscrivi questi punti in uno o due paragrafi scorrevoli.", 2500),
             ("conclusions", "Riscrivi queste conclusioni in un paragrafo che risponda alla domanda di ricerca.", 1200)]
     for key, task, tokens in plan:
@@ -1495,7 +1499,15 @@ def _unfaithful(src: str, text: str, citations: bool = True) -> str:
         probs.append("cifre non presenti nel testo di partenza: " + ", ".join(dict.fromkeys(extra[:6])))
     if _SAYS_ABSENT.search(text):
         probs.append("dichiara dati mancanti (le lacune vanno solo nei Limiti)")
+    if _CLASS_NAMES.search(_LABELS_RX.sub("", text)):
+        probs.append("nomina le classi delle affermazioni («fatto documentato», «interpretazione»…) invece di renderle col tono")
     return "; ".join(probs)
+
+
+# Le classi si mostrano come etichette tra parentesi quadre ([Fatto documentato]); nella prosa non si nominano.
+_LABELS_RX = re.compile(r"\[(?:Fatto documentato|Interpretazione|Ipotesi|Stima|Dato mancante|Da verificare)[^\]]*\]")
+_CLASS_NAMES = re.compile(r"\bfatt[oi] documentat[oi]\b|\bdat[oi] mancant[ei]\b|\b(?:come|quale) (?:interpretazione|ipotesi)\b|"
+                          r"\bl['’]interpretazione (?:contenuta|riportata|fornita)\b", re.I)
 
 
 def _strip_internal(text: str) -> str:
