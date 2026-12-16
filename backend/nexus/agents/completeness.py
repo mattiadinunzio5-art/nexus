@@ -191,6 +191,47 @@ def drop_false_series_gaps(claims: list[dict], evidence: list[dict]) -> int:
     return removed
 
 
+_SAYS_ABSENT = re.compile(r"non (?:contengono|contiene|riportano|riporta|forniscono|fornisce|indicano|includono)|"
+                          r"non (?:sono |vengono |è )?(?:riportat|disponibil|present|fornit|indicat)|mancano|assenza di", re.I)
+_GDP_TOPIC = re.compile(r"\bPIL\b|prodotto interno|pil pro capite|reddito pro capite|\bGDP\b", re.I)
+_COUNTRY_TOPIC = re.compile(r"singoli paesi|per paese|ciascun paese|paesi (?:beneficiari|riceventi)|ricevut[io] dai", re.I)
+_AMOUNT_TOPIC = re.compile(r"\bimport[io]\b|stanziat|autorizzat|\bfondi\b|somme|dotazion", re.I)
+_COUNTRIES = re.compile(r"\b(?:Austria|Belgi(?:um|o)|Denmark|Danimarca|France|Francia|Germany|Germania|Greece|Grecia|Iceland|Islanda|"
+                        r"Ireland|Irlanda|Ital(?:y|ia)|Netherlands|Paesi Bassi|Norway|Norvegia|Portugal|Portogallo|Sweden|Svezia|"
+                        r"Turkey|Turchia|United Kingdom|Regno Unito)\b")
+_MONEY = re.compile(r"\$\s?\d|\d[\d.,]*\s?(?:billion|million|miliard|milion)", re.I)
+
+
+def flag_false_gaps(claims: list[dict], evidence: list[dict]) -> int:
+    """Lacune dichiarate che le evidenze smentiscono («le fonti non contengono il PIL pro capite» con una serie del PIL
+    tra le evidenze, «non riportano gli importi» con «$5.3 billion» in un passaggio): diventano «da verificare» con il
+    motivo, invece di restare tra i limiti o le interpretazioni come se fossero vere."""
+    series = " ".join(e.get("label", "") for e in evidence if e.get("kind") == "series")
+    passages = [e for e in evidence if e.get("kind") == "passage"]
+    n = 0
+    for c in claims:
+        t = c.get("text", "")
+        if c.get("type") not in ("missing", "interpretation", "documented_fact") or not _SAYS_ABSENT.search(t):
+            continue
+        why = []
+        if _GDP_TOPIC.search(t) and re.search(r"GDP|PIL|prodotto interno|Maddison", series, re.I):
+            why.append("tra le evidenze c'è una serie del PIL")
+        if _COUNTRY_TOPIC.search(t):
+            hit = next((e for e in passages if len(set(_COUNTRIES.findall(e.get("text", "")))) >= 3 and _MONEY.search(e.get("text", ""))), None)
+            if hit:
+                why.append(f"{hit['id']} riporta importi per più paesi")
+        if _AMOUNT_TOPIC.search(t):
+            hit = next((e for e in passages if _MONEY.search(e.get("text", ""))), None)
+            if hit:
+                m = _MONEY.search(hit["text"])
+                why.append(f"{hit['id']} riporta importi (es. «{hit['text'][max(0, m.start() - 20):m.end() + 25].strip()}»)")
+        if why:
+            c["type"] = "to_verify"
+            c["note"] = ("Lacuna smentita dalle evidenze: " + "; ".join(why) + ". " + str(c.get("note", ""))).strip()
+            n += 1
+    return n
+
+
 def add_evidence_gaps(claims: list[dict], evidence: list[dict]) -> int:
     """Lacune che i dati mostrano da soli: un prestito senza alcun documento sulla sua erogazione effettiva."""
     passages = " ".join(e.get("text", "") for e in evidence if e.get("kind") == "passage")
@@ -256,7 +297,21 @@ def apply_glossary(claims: list[dict]) -> None:
         for rx, rep in _GLOSSARY:
             t = re.sub(rx, rep, t)
         t = re.sub(r"\b([Ll])a il\b", "il", t)
+        t = italian_decimals(t)
+        if _US_CONTEXT.search(t):  # il legislativo degli Stati Uniti è il Congresso, non il Parlamento
+            t = re.sub(r"\b(il|del|al|dal|nel|sul|Il|Del|Al|Dal|Nel|Sul) Parlamento\b", r"\1 Congresso", t)
         c["text"] = t
+
+
+_US_CONTEXT = re.compile(r"Stati Uniti|statunitens|\bUSA\b|\bU\.S\.|american[aoie]|Truman|Congresso|Economic Cooperation|"
+                         r"Foreign Assistance|Mutual Security|Piano Marshall", re.I)
+
+
+def italian_decimals(t: str) -> str:
+    """Decimali col punto scritti dal modello in un testo italiano: «+41.6%» → «+41,6%», «2.713.6» → «2.713,6»,
+    «5.3 miliardi» → «5,3 miliardi». Le migliaia col punto («2.713») restano come sono."""
+    t = re.sub(r"(?<![\w.,])(\d{1,3}(?:\.\d{3})+)\.(\d{1,2})(?![\d.,])", r"\1,\2", t)
+    return re.sub(r"(?<![\w.,])([+-]?\d+)\.(\d{1,2})(?=\s?(?:%|per ?cento|miliard|milion|punti))", r"\1,\2", t)
 
 
 # --- Ipotesi che ripetono fatti ------------------------------------------------------------------------------------

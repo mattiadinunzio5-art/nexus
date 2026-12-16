@@ -19,6 +19,10 @@ segnala la differenza. Un fatto documentato è il contenuto testuale di un atto:
 Cifre: usa gli importi e le quote assolute che le evidenze riportano (anche nelle righe delle tabelle) e i valori delle serie
 nella finestra della domanda («VALORI …»), non solo le medie sull'intero periodo. Arrotonda in modo ragionevole (al massimo
 4 cifre significative). Due fatti diversi (es. una svalutazione e una sospensione) restano due affermazioni con le loro date.
+Numeri nel testo in formato italiano: migliaia col punto e decimali con la virgola (2.713,6; +41,6%; 5,3 miliardi).
+Istituzioni col nome giusto del paese: negli Stati Uniti il legislativo è il Congresso, non il Parlamento.
+Leggi composte da più titoli (es. il Foreign Assistance Act del 1948: Titolo I Economic Cooperation Act, Titolo IV China
+Aid Act): attribuisci ogni disposizione al titolo che la contiene, come scritto nell'evidenza.
 Non inventare fonti, autori, date, numeri o citazioni. Usa solo gli id di evidenza forniti."""
 
 BASE = f"""Sei un agente di ricerca della piattaforma NEXUS (ricerca storica e finanziaria).
