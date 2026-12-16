@@ -885,6 +885,22 @@ def _is_absence(c: dict) -> bool:
     return c.get("type") != "missing" and bool(_SAYS_ABSENT.search(c.get("text", "")))
 
 
+def _near_twin(text: str, claims: list[dict]) -> dict | None:
+    """La stessa affermazione con piccole varianti («propose» / «stabilì»): almeno l'80% delle parole della più breve
+    compare nell'altra (frasi di almeno 8 parole, per non confondere affermazioni brevi diverse)."""
+    from ..research.text import terms
+
+    w = set(terms(text))
+    if len(w) < 8:
+        return None
+    for c in claims:
+        o = set(terms(c.get("text", "")))
+        # Lunghezze simili: una critica che riprende un fatto e aggiunge un'obiezione non è un doppione.
+        if len(o) >= 8 and max(len(w), len(o)) <= 1.4 * min(len(w), len(o)) and len(w & o) / min(len(w), len(o)) >= 0.8:
+            return c
+    return None
+
+
 _SENT = re.compile(r"(?<=[.!?])\s+(?=[A-ZÀ-Ý«\[])")
 
 
@@ -917,16 +933,17 @@ def _conclusions(res: dict, claims: list[dict], cite) -> str:
         lines, seen = [], set()
         for c in claims:
             st = c.get("stage")
-            if st and st not in seen and c.get("type") == "documented_fact":
+            if st and st not in seen and c.get("type") == "documented_fact" and not _is_absence(c):
                 seen.add(st)
                 lines.append(f"- {st}: {c['text']} {cite(c.get('evidence', []))}".rstrip())
         lines += [f"- {c['text']} {cite(c.get('evidence', []))}".rstrip() for c in claims
-                  if not c.get("stage") and c.get("type") in ("interpretation", "documented_fact")][:3]
+                  if not c.get("stage") and c.get("type") in ("interpretation", "documented_fact") and not _is_absence(c)][:3]
         missing = sum(1 for c in claims if c.get("type") in ("missing", "to_verify") or _is_absence(c))
         if missing:
             lines.append(f"- Punti da completare o verificare: {missing}, elencati nei Limiti.")
         return "In sintesi, tappa per tappa:\n" + "\n".join(lines)
-    keep = [c for c in claims if c.get("type") == "documented_fact" and c.get("support", "strong") in ("strong", "partial")][:5]
+    keep = [c for c in claims if c.get("type") == "documented_fact" and c.get("support", "strong") in ("strong", "partial")
+            and not _is_absence(c)][:5]
     lines = [f"- {c['text']} {cite(c.get('evidence', []))}".rstrip() for c in keep]
     missing = sum(1 for c in claims if c.get("type") in ("missing", "to_verify") or _is_absence(c))
     if missing:
@@ -1027,7 +1044,7 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
     def critique_line(c: dict) -> str | None:
         if _META.search(c.get("text", "")):
             return None  # discussione tra agenti, non contenuto del rapporto
-        twin = by_text.get(c["text"][:150])
+        twin = by_text.get(c["text"][:150]) or _near_twin(c["text"], claims)
         if twin is not None:
             return None  # stessa affermazione già nel rapporto con la sua classe (niente «fatto» qui e «da verificare» nei Limiti)
         return f"- [{CLAIM_LABEL.get(c.get('type'), c.get('type'))}] {c['text']} {cite(c.get('evidence', []))}".rstrip()

@@ -84,12 +84,21 @@ def test_reference_marshall_report_meets_acceptance_criteria(client):
     stated = {"type": "documented_fact", "evidence": ["E1"], "text": "Il Congresso autorizzò 5,3 miliardi di dollari per un anno."}
     twin = {"type": "to_verify", "evidence": ["E1"], "text": "La tabella CRS riporta 13.325,8 milioni di aiuti complessivi.", "note": "da controllare"}
     gap = {"type": "interpretation", "evidence": [], "text": "Restano assenti le variazioni quantitative del PIL pro capite."}
+    gap2 = {"type": "interpretation", "evidence": [], "stage": "1947 — Rapporto Harriman",
+            "text": "Sugli scopi della legge le fonti a disposizione non forniscono alcuna informazione."}
     run = ResearchRun(owner_id=user.id, question="Che cosa fu il Piano Marshall (1947-1952)?", mode="ai", status="approved", evidence=ev,
                       plan={}, result={
-                          "claims": [stated, twin, gap],
+                          "claims": [stated, twin, gap, gap2,
+                                     {"type": "to_verify", "evidence": ["E1"], "note": "da controllare",
+                                      "text": "Nel discorso di Harvard del 5 giugno 1947 Marshall stabilì che l'iniziativa per la ripresa "
+                                              "doveva partire dall'Europa stessa e che le nazioni europee dovevano raggiungere un accordo congiunto."}],
                           "abstract": "Il Piano stanziò 5,3 miliardi di dollari. Gli aiuti furono 13.325,8 milioni. "
-                                      "Mancano i dati sul PIL pro capite. Il Piano sostenne la ripresa europea.",
+                                      "Mancano i dati sul PIL pro capite. Le evidenze non consentono di verificare gli importi del primo anno. "
+                                      "Il Piano sostenne la ripresa europea.",
                           "critiques": [{"type": "documented_fact", "evidence": ["E1"], "text": twin["text"]},
+                                        {"type": "documented_fact", "evidence": ["E1"],
+                                         "text": "Nel discorso di Harvard del 5 giugno 1947 Marshall propose che l'iniziativa per la ripresa "
+                                                 "dovesse partire dall'Europa stessa e che le nazioni europee avrebbero dovuto raggiungere un accordo congiunto."},
                                         {"type": "interpretation", "evidence": [], "text": "Gli altri agenti hanno erroneamente dichiarato mancanti dei dati."}],
                           "limitations": []})
     db.add(run)
@@ -103,8 +112,9 @@ def test_reference_marshall_report_meets_acceptance_criteria(client):
     allowed = {n.replace(".", "").replace(",", "") for n in re.findall(r"\d+(?:[.,]\d+)*", stated["text"])}
     numbers = {n.replace(".", "").replace(",", "") for n in re.findall(r"\d+(?:[.,]\d+)*", re.sub(r"\[@\d+[^\]]*\]", "", prose))}
     assert numbers <= allowed, numbers - allowed                                        # (1)
-    assert not re.search(r"\bmanca|assent", prose, re.I)                                # (2)
+    assert not re.search(r"\bmanca|assent|non forniscono|non consentono", prose, re.I)  # (2)
     assert "Restano assenti" in body["limitations"]
     assert "13.325,8" not in body["counterarguments"]                                   # (3) solo nei Limiti, come da verificare
     assert "altri agenti" not in body["counterarguments"]                               # (4)
+    assert "Marshall propose" not in body["counterarguments"]                           # (3) variante quasi identica
     db.close()

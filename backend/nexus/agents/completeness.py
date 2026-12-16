@@ -193,7 +193,9 @@ def drop_false_series_gaps(claims: list[dict], evidence: list[dict]) -> int:
 
 _SAYS_ABSENT = re.compile(r"non (?:contengono|contiene|riportano|riporta|forniscono|fornisce|indicano|includono)|"
                           r"non (?:sono |vengono |è )?(?:riportat|disponibil|present|fornit|indicat)|\bmanca(?:no|nti)?\b|\bassent[ie]\b|"
-                          r"assenza di|non si dispone|lacun[ae]", re.I)
+                          r"assenza di|non si dispone|lacun[ae]|non consent\w* di (?:verificare|ricostruire|stabilire|quantificare)|"
+                          r"non permett\w* di (?:verificare|ricostruire|stabilire|quantificare)|(?:alcuna|nessuna) informazion|"
+                          r"non (?:è|sono) (?:possibile|possibili) (?:verificare|ricostruire|quantificare)", re.I)
 _GDP_TOPIC = re.compile(r"\bPIL\b|prodotto interno|pil pro capite|reddito pro capite|\bGDP\b", re.I)
 _COUNTRY_TOPIC = re.compile(r"singoli paesi|per paese|ciascun paese|paesi (?:beneficiari|riceventi)|ricevut[io] dai", re.I)
 _AMOUNT_TOPIC = re.compile(r"\bimport[io]\b|stanziat|autorizzat|\bfondi\b|somme|dotazion", re.I)

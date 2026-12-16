@@ -38,7 +38,8 @@ Massimo 5 sotto-domande e 6 query brevi (parole chiave): metà in italiano e met
 Riporta in modo specifico e fedele che cosa stabilisce questa tappa rispetto alla domanda: novità, regole, destinatari
 (elenca le categorie esatte), risorse e cifre, istituzioni coinvolte, differenze rispetto a quanto c'era prima se le evidenze lo dicono.
 Da 3 a 6 affermazioni: documented_fact quando l'evidenza lo afferma esplicitamente (con numeri e nomi esatti), interpretation per la tua lettura.
-Se un aspetto della domanda non è trattato da questa tappa, aggiungi una sola affermazione 'missing'.\n""" + CLAIM_FORMAT,
+Se un aspetto della domanda non è trattato da questa tappa, aggiungi una sola affermazione 'missing'.
+Il soggetto delle frasi è l'autore, l'atto o l'istituzione (es. «Marshall propose», «la legge stabilisce»), mai «la tappa».\n""" + CLAIM_FORMAT,
     "economist": BASE + "Ruolo: ECONOMIST. Analizza i fenomeni economici, gli indicatori e le dinamiche finanziarie presenti nelle evidenze.\n" + CLAIM_FORMAT,
     "quant": BASE + """Ruolo: QUANT ANALYST. Interpreta SOLO le statistiche calcolate dalla piattaforma (evidenze di tipo serie).
 Non calcolare nuovi numeri a mano: se servono, dichiaralo come 'missing'.\n""" + CLAIM_FORMAT,

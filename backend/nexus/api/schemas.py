@@ -27,6 +27,7 @@ class ORMModel(BaseModel):
 class HealthOut(BaseModel):
     status: Literal["ok"]
     version: str
+    commit: str | None = None
 
 
 class AIProviderOut(BaseModel):
