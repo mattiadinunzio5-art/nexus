@@ -474,13 +474,17 @@ def check_figures(claims: list[dict], evidence: list[dict], removed: list[str] |
         problems = []
         cfigs = _figures(text)
         cpos = [p for _, p in cfigs]
-        claim_years = set(re.findall(r"\b(1[5-9]\d\d|20[0-4]\d)\b", text))
+        # Anni nominati dalla frase, esclusa la base dei prezzi («dollari internazionali 2011», «prezzi 1990»).
+        claim_years = {m.group(1) for m in re.finditer(r"\b(1[5-9]\d\d|20[0-4]\d)\b", text)
+                       if not re.search(r"(?:prezzi|dollar[io]|dollars|\$|base|PPA|PPP|int\.?)\W{0,3}(?:\w+\W{1,3}){0,2}$",
+                                        text[max(0, m.start() - 30):m.start()], re.I)}
         semantic = [i for v, pos in cfigs[:6] for i in sem.internal_issues(text, pos, cpos, fmt_num(v))]
         for v, pos in (cfigs[:6] if cited else []):
             near_c = text[max(0, pos - 50):pos + 50]
             month = None if _is_range(text, pos) else _own_month(text, pos)
             months_in_claim = _claim_months(text)
             found = False
+            annual_hits: list[tuple[str, list[str]]] = []
             readings: list[list] = []
             month_hits: list[tuple[bool, str, bool]] = []  # (concorda, mese nella fonte, fonte primaria)
             for e in cited:
@@ -502,11 +506,10 @@ def check_figures(claims: list[dict], evidence: list[dict], removed: list[str] |
                         found = True
                     years = [str(d)[:4] for d, _ in vals]
                     if claim_years and not (month and len(month) == 7) and years and len(set(years)) == len(years):  # serie annuale
-                        hit_years = [str(d)[:4] for d, x in vals if x is not None and abs(x - v) <= max(abs(x) * 0.006, 0.051)]
-                        if hit_years and not set(hit_years) & claim_years:
-                            # Es. «11090» nel 1951 quando 11.088 è il valore del 1949: la cifra esiste, ma per un altro anno.
-                            problems.append(f"{fmt_num(v)} è il valore del {hit_years[0]} in «{e.get('label', 'serie')}», "
-                                            f"anno non citato nella frase ({', '.join(sorted(claim_years))})")
+                        # Tolleranza stretta (arrotondamento): 4.498 (Italia 1947) non è 4.517 (Germania 1948).
+                        hits = [str(d)[:4] for d, x in vals if x is not None and abs(x - v) <= max(abs(x) * 0.0015, 0.051)]
+                        if hits:
+                            annual_hits.append((e.get("label", "serie"), hits))
                     for f in re.findall(r"-?\d+(?:\.\d+)?", e.get("text", "")):
                         if abs(float(f) - v) <= max(abs(v) * 0.006, 0.051):
                             found = True
@@ -530,6 +533,12 @@ def check_figures(claims: list[dict], evidence: list[dict], removed: list[str] |
                             if month and em:
                                 month_hits.append((_same_month(month, em), em, e.get("source_class") == "primary"))
                     break
+            if annual_hits and not any(set(h) & claim_years for _, h in annual_hits):
+                # Es. «11090» nel 1951 quando 11.088 è il valore del 1949: la cifra esiste, ma per un anno che la frase non nomina
+                # (in nessuna delle serie citate).
+                lab, h = annual_hits[0]
+                problems.append(f"{fmt_num(v)} è il valore del {h[0]} in «{lab}», anno non citato nella frase "
+                                f"({', '.join(sorted(claim_years))})")
             if readings and all(readings):  # nessun punto della fonte dà alla cifra lo stesso significato
                 semantic += min(readings, key=len)
             if month_hits and not any(ok for ok, _, _ in month_hits):

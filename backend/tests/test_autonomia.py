@@ -72,7 +72,7 @@ def test_methodology_never_claims_a_failed_agent():
     claims = [{"type": "documented_fact", "text": "Il Fondo nacque nel 1957.", "support": "strong", "evidence": []},
               {"type": "hypothesis", "text": "Forse fu decisivo.", "evidence": []}, {"type": "missing", "text": "x", "evidence": []}]
     c = _conclusions({}, claims, lambda ids: "")
-    assert "Il Fondo nacque nel 1957." in c and "Forse" not in c and "1 dati mancanti" in c
+    assert "Il Fondo nacque nel 1957." in c and "Forse" not in c and "Punti da completare o verificare: 1" in c
     assert _conclusions({"conclusions": "Sintesi."}, claims, lambda ids: "") == "Sintesi."
 
 
