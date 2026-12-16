@@ -59,3 +59,52 @@ def test_faithful_italian_paraphrase_of_english_source_stays_a_fact():
                                   "text": "Marshall affermò che gli Stati Uniti dovevano fare quanto possibile per aiutare il ritorno "
                                           "della salute economica nel mondo, senza la quale non ci sarebbe stabilità politica né pace sicura."}], ev)
     assert claims[0]["type"] == "documented_fact"
+
+
+# --- Prova di riferimento: criterio di fine ------------------------------------------------------------------------
+# Un rapporto è accettabile quando (1) Analisi, Conclusioni e Abstract non contengono cifre che nessuna affermazione
+# verificata riporta; (2) le lacune stanno solo nei Limiti; (3) ogni affermazione compare con una sola classe;
+# (4) le frasi di discussione tra agenti non entrano nel rapporto. Il caso riproduce gli errori della seconda prova
+# sul Piano Marshall (16/12/2026) con testi brevi di pubblico dominio.
+
+def test_reference_marshall_report_meets_acceptance_criteria(client):
+    import re
+
+    from nexus.models import ResearchRun, User
+    from nexus.services import studio
+
+    db = client.app.state.database.session_factory()
+    user = db.query(User).order_by(User.id).first()
+    ev = [
+        {"id": "E1", "kind": "passage", "label": "Foreign Assistance Act of 1948", "source": "", "ref": {"document_id": None},
+         "text": "Congress authorized $5.3 billion over a one-year period. The Administrator shall receive $20,000 per annum."},
+        {"id": "E2", "kind": "series", "label": "Serie: GDP per capita — Italy", "source": "Maddison", "ref": {"series_id": None},
+         "text": "", "stats": {"window": {"values": [["1946-01-01", 3805.0], ["1947-01-01", 4498.0], ["1952-01-01", 5143.0]]}}},
+    ]
+    stated = {"type": "documented_fact", "evidence": ["E1"], "text": "Il Congresso autorizzò 5,3 miliardi di dollari per un anno."}
+    twin = {"type": "to_verify", "evidence": ["E1"], "text": "La tabella CRS riporta 13.325,8 milioni di aiuti complessivi.", "note": "da controllare"}
+    gap = {"type": "interpretation", "evidence": [], "text": "Restano assenti le variazioni quantitative del PIL pro capite."}
+    run = ResearchRun(owner_id=user.id, question="Che cosa fu il Piano Marshall (1947-1952)?", mode="ai", status="approved", evidence=ev,
+                      plan={}, result={
+                          "claims": [stated, twin, gap],
+                          "abstract": "Il Piano stanziò 5,3 miliardi di dollari. Gli aiuti furono 13.325,8 milioni. "
+                                      "Mancano i dati sul PIL pro capite. Il Piano sostenne la ripresa europea.",
+                          "critiques": [{"type": "documented_fact", "evidence": ["E1"], "text": twin["text"]},
+                                        {"type": "interpretation", "evidence": [], "text": "Gli altri agenti hanno erroneamente dichiarato mancanti dei dati."}],
+                          "limitations": []})
+    db.add(run)
+    db.commit()
+    rep = studio.from_research_run(db, user, run.id)
+    body = {s.key: s.body for s in rep.sections}
+    prose = " ".join(body[k] for k in ("analysis", "conclusions", "abstract"))
+    for e in ev:  # le citazioni delle fonti (titolo tra parentesi) non sono cifre del testo
+        prose = prose.replace(f"({e['label']})", "")
+    prose = re.sub(r"- Punti da completare o verificare: \d+, elencati nei Limiti\.", "", prose)  # rimando del motore
+    allowed = {n.replace(".", "").replace(",", "") for n in re.findall(r"\d+(?:[.,]\d+)*", stated["text"])}
+    numbers = {n.replace(".", "").replace(",", "") for n in re.findall(r"\d+(?:[.,]\d+)*", re.sub(r"\[@\d+[^\]]*\]", "", prose))}
+    assert numbers <= allowed, numbers - allowed                                        # (1)
+    assert not re.search(r"\bmanca|assent", prose, re.I)                                # (2)
+    assert "Restano assenti" in body["limitations"]
+    assert "13.325,8" not in body["counterarguments"]                                   # (3) solo nei Limiti, come da verificare
+    assert "altri agenti" not in body["counterarguments"]                               # (4)
+    db.close()

@@ -192,14 +192,17 @@ def drop_false_series_gaps(claims: list[dict], evidence: list[dict]) -> int:
 
 
 _SAYS_ABSENT = re.compile(r"non (?:contengono|contiene|riportano|riporta|forniscono|fornisce|indicano|includono)|"
-                          r"non (?:sono |vengono |è )?(?:riportat|disponibil|present|fornit|indicat)|mancano|assenza di", re.I)
+                          r"non (?:sono |vengono |è )?(?:riportat|disponibil|present|fornit|indicat)|\bmanca(?:no|nti)?\b|\bassent[ie]\b|"
+                          r"assenza di|non si dispone|lacun[ae]", re.I)
 _GDP_TOPIC = re.compile(r"\bPIL\b|prodotto interno|pil pro capite|reddito pro capite|\bGDP\b", re.I)
 _COUNTRY_TOPIC = re.compile(r"singoli paesi|per paese|ciascun paese|paesi (?:beneficiari|riceventi)|ricevut[io] dai", re.I)
 _AMOUNT_TOPIC = re.compile(r"\bimport[io]\b|stanziat|autorizzat|\bfondi\b|somme|dotazion", re.I)
 _COUNTRIES = re.compile(r"\b(?:Austria|Belgi(?:um|o)|Denmark|Danimarca|France|Francia|Germany|Germania|Greece|Grecia|Iceland|Islanda|"
                         r"Ireland|Irlanda|Ital(?:y|ia)|Netherlands|Paesi Bassi|Norway|Norvegia|Portugal|Portogallo|Sweden|Svezia|"
                         r"Turkey|Turchia|United Kingdom|Regno Unito)\b")
-_MONEY = re.compile(r"\$\s?\d|\d[\d.,]*\s?(?:billion|million|miliard|milion)", re.I)
+# Importi dell'ordine dei programmi pubblici: «$5.3 billion», «1.204 milioni». Non «$20,000 per annum» (uno stipendio).
+_MONEY = re.compile(r"\d[\d.,]*\s?(?:billion|million|miliard|milion|bn\b)", re.I)
+_FINER = re.compile(r"giornalier|quotidian|settimanal|mensil|trimestral|per mese|regional|provincial|settor", re.I)
 
 
 def flag_false_gaps(claims: list[dict], evidence: list[dict]) -> int:
@@ -214,6 +217,8 @@ def flag_false_gaps(claims: list[dict], evidence: list[dict]) -> int:
         if c.get("type") not in ("missing", "interpretation", "documented_fact") or not _SAYS_ABSENT.search(t):
             continue
         why = []
+        if _FINER.search(t):
+            continue  # lacuna su un dettaglio più fine (dati giornalieri, regionali) che una serie annuale non colma
         if _GDP_TOPIC.search(t) and re.search(r"GDP|PIL|prodotto interno|Maddison", series, re.I):
             why.append("tra le evidenze c'è una serie del PIL")
         if _COUNTRY_TOPIC.search(t):

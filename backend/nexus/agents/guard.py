@@ -85,18 +85,21 @@ def validate_claims(raw: object, evidence: dict[str, dict]) -> tuple[list[dict],
             issues.append(f"Affermazione {i}: rimossi riferimenti inesistenti {sorted(set(cited) - set(valid))}.")
         note = str(c.get("note", ""))[:500]
         cov = max((coverage(text, evidence[e]["text"]) for e in valid), default=0.0)
+        crosslang = bool(valid) and _other_language(text, [evidence[e]["text"] for e in valid])
+        # Su una fonte in un'altra lingua la copertura lessicale sottostima il sostegno: si riporta alla scala italiana.
+        eff = min(1.0, cov * MIN_FACT_COVERAGE / MIN_FACT_COVERAGE_CROSSLANG) if crosslang else cov
         if ctype == "documented_fact":
             if not valid:
                 ctype = "hypothesis"
                 note = "Declassata: presentata come fatto ma senza evidenze valide. " + note
                 issues.append(f"Affermazione {i}: 'fatto' senza evidenze → ipotesi.")
-            elif cov < (MIN_FACT_COVERAGE_CROSSLANG if _other_language(text, [evidence[e]["text"] for e in valid]) else MIN_FACT_COVERAGE):
+            elif eff < MIN_FACT_COVERAGE:
                 ctype = "interpretation"
                 note = "Declassata: il testo non corrisponde abbastanza alle evidenze citate. " + note
                 issues.append(f"Affermazione {i}: 'fatto' poco aderente alle evidenze → interpretazione.")
         if ctype == "missing":
             valid = []
-        out.append({"type": ctype, "text": text, "evidence": valid, "support": _support(cov) if valid else "none",
+        out.append({"type": ctype, "text": text, "evidence": valid, "support": _support(eff) if valid else "none",
                     "coverage": round(cov, 2), "note": note.strip()})
     return out, issues
 
