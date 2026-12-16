@@ -519,7 +519,8 @@ def _content_coverage(db: Session, user: User, r: Report) -> list[CheckItem]:
     ] + report_criteria(r, run)
 
 
-_META_TEXT = re.compile(r"\b(?:altri agenti|gli agenti|l['’]agente|questa affermazione|la tappa|le tappe|synthesizer|historian|skeptic)\b", re.I)
+_META_TEXT = re.compile(r"\b(?:altri agenti|gli agenti|l['’]agente|questa affermazione|la tappa|le tappe|synthesizer|historian|skeptic)\b|"
+                        r"\[fonte (?:primaria|secondaria)\]|\((?:E\d+(?:,\s*)?)+\)", re.I)
 _LABEL_LINE = re.compile(r"^\s*-?\s*\[([^\]]+)\]\s*(.+)$")
 
 
@@ -957,18 +958,40 @@ def _is_absence(c: dict) -> bool:
     return c.get("type") != "missing" and bool(_SAYS_ABSENT.search(c.get("text", "")))
 
 
-def _near_twin(text: str, claims: list[dict]) -> dict | None:
-    """La stessa affermazione con piccole varianti («propose» / «stabilì»): almeno l'80% delle parole della più breve
-    compare nell'altra (frasi di almeno 8 parole, per non confondere affermazioni brevi diverse)."""
-    from ..research.text import terms
+_FIG = re.compile(r"\d+(?:[.,]\d+)*")
 
-    w = set(terms(text))
-    if len(w) < 8:
-        return None
+
+def _figs(text: str) -> list[str]:
+    """Cifre significative di una frase (non gli anni né i numeri di una cifra), normalizzate: 2.713,6 = 2713,6 = 2713.6."""
+    out = []
+    for n in _FIG.findall(_CITE.sub("", text)):
+        k = n.replace(".", "").replace(",", "")
+        if len(k) >= 3 and not re.fullmatch(r"1[5-9]\d\d|20[0-4]\d", n):
+            out.append(k)
+    return out
+
+
+def _near_twin(text: str, claims: list[dict]) -> dict | None:
+    """La stessa affermazione detta due volte con parole diverse:
+    - stesse cifre (almeno 4, e il 70% di quelle della frase più breve): la tabella degli aiuti in inglese e in italiano;
+    - oppure almeno il 70% delle radici delle parole della più breve nell'altra, con lunghezze simili e almeno 8 parole
+      («Marshall propose…» / «Marshall affermò…»). Misurato sui doppioni veri della prova del 16/12 (77%)."""
+    from ..research.text import stem, terms
+
+    w = {stem(t) for t in terms(text)}
+    fw = _figs(text)
     for c in claims:
-        o = set(terms(c.get("text", "")))
+        other = c.get("text", "")
+        fo = _figs(other)
+        if len(fw) >= 4 and len(fo) >= 4:
+            shared = len(set(fw) & set(fo))
+            if shared >= 4 and shared / min(len(set(fw)), len(set(fo))) >= 0.7:
+                return c
+        if len(w) < 8:
+            continue
+        o = {stem(t) for t in terms(other)}
         # Lunghezze simili: una critica che riprende un fatto e aggiunge un'obiezione non è un doppione.
-        if len(o) >= 8 and max(len(w), len(o)) <= 1.4 * min(len(w), len(o)) and len(w & o) / min(len(w), len(o)) >= 0.8:
+        if len(o) >= 8 and max(len(w), len(o)) <= 1.5 * min(len(w), len(o)) and len(w & o) / min(len(w), len(o)) >= 0.7:
             return c
     return None
 
@@ -1032,8 +1055,12 @@ def one_class(claims: list[dict]) -> int:
             out.append(c)
             continue
         removed += 1
-        if _RANK.get(c.get("type"), 2) < _RANK.get(twin.get("type"), 2):
-            out[out.index(twin)] = c  # la copia più prudente prende il posto dell'altra
+        from ..agents.completeness import is_english
+
+        rc, rt = _RANK.get(c.get("type"), 2), _RANK.get(twin.get("type"), 2)
+        # La copia più prudente prende il posto dell'altra; a parità, quella in italiano (non «Belgium/Luxembourg»).
+        if rc < rt or (rc == rt and is_english(twin.get("text", "")) and not is_english(c.get("text", ""))):
+            out[out.index(twin)] = c
     claims[:] = out
     return removed
 
@@ -1214,6 +1241,8 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
         notes = _ai_write(db, user, settings, run.question, body)
         if notes:
             body["methodology"] += "\n" + "\n".join(notes)
+    for k in ("abstract", "analysis", "conclusions", "counterarguments", "limitations"):
+        body[k] = _strip_internal(body.get(k, ""))
     for s in r.sections:
         s.body = body.get(s.key, "")
         if s.key in embeds:
@@ -1359,7 +1388,9 @@ def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> l
             try:
                 for attempt in range(2):  # un secondo tentativo con l'indicazione precisa dell'errore
                     res = client.complete(system, prompt, tokens)
-                    text = res.text.strip()
+                    # Le lacune stanno solo nei Limiti: le frasi che le dichiarano si tolgono dalla stesura (prima il
+                    # controllo guardava anche la domanda, che chiedeva «che cosa manca?», e le lasciava passare).
+                    text = _without_gaps(_strip_internal(res.text.strip()))
                     why = _unfaithful(allowed, text)  # cifre ammesse: quelle del testo, della domanda e dei sottotitoli
                     if not why:
                         break
@@ -1462,9 +1493,25 @@ def _unfaithful(src: str, text: str, citations: bool = True) -> str:
     extra = [n for n in _NUM.findall(_CITE.sub("", text)) if n.replace(".", "").replace(",", "") not in nums_src]
     if extra:
         probs.append("cifre non presenti nel testo di partenza: " + ", ".join(dict.fromkeys(extra[:6])))
-    if _SAYS_ABSENT.search(text) and not _SAYS_ABSENT.search(src):
-        probs.append("dichiara dati mancanti che il testo di partenza non dichiara (le lacune vanno solo nei Limiti)")
+    if _SAYS_ABSENT.search(text):
+        probs.append("dichiara dati mancanti (le lacune vanno solo nei Limiti)")
     return "; ".join(probs)
+
+
+def _strip_internal(text: str) -> str:
+    from ..agents.completeness import strip_internal_labels
+
+    return strip_internal_labels(text)
+
+
+def _without_gaps(text: str) -> str:
+    """Toglie da un testo in prosa le frasi che dichiarano lacune, paragrafo per paragrafo."""
+    paras = []
+    for para in text.split("\n\n"):
+        kept = [x for x in _SENT.split(para.strip()) if x.strip() and not _SAYS_ABSENT.search(x)]
+        if kept:
+            paras.append(" ".join(kept))
+    return "\n\n".join(paras)
 
 
 # --- Appunti ------------------------------------------------------------------------------------------------

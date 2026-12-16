@@ -699,7 +699,9 @@ def drop_meta_claims(claims: list[dict]) -> int:
 def fix_italian(claims: list[dict]) -> None:
     """Preposizioni articolate davanti a vocale («nel ottobre» → «nell'ottobre»), «I specifici» → «Gli specifici», calchi."""
     for c in claims:
-        t = re.sub(r"\bI (?=s[^aeiouàèéìòù\s]|z|gn|ps|x|y)", "Gli ", c.get("text", ""))
+        # «I» articolo davanti a s+consonante → «Gli»; non il numero romano («Titolo I stabilì», «Parte I», «Atto I»).
+        t = re.sub(r"(?<!Titolo )(?<!Title )(?<!Parte )(?<!Capo )(?<!Sezione )(?<!Libro )(?<!Atto )(?<!Allegato )(?<!Art\. )"
+                   r"\bI (?=s[^aeiouàèéìòù\s]|z|gn|ps|x|y)", "Gli ", c.get("text", ""))
         t = re.sub(r"\bi (?=s[^aeiouàèéìòù\s]|z|gn|ps|x)", "gli ", t)
         for a, b in _WORDS_IT.items():
             t = re.sub(rf"\b{a}\b", b, t)
@@ -1309,11 +1311,13 @@ class Runner:
         claims = result.setdefault("claims", [])
         # Lacune di una singola tappa («questo documento non tratta X») non sono lacune della ricerca: X può stare in un
         # altro documento. Le lacune vengono solo dalla sintesi e passano dal controllo su tutte le evidenze.
-        stage_claims = [c for c in (analyses or {}).get("historian", []) if c.get("stage")
-                        and c.get("type") != "missing" and not cp.is_absence(c.get("text", ""))]
+        stage_all = [dict(c) for c in (analyses or {}).get("historian", []) if c.get("stage")]
+        cp.split_absence(stage_all)  # «X, ma non fornisce dati»: X resta, la lacuna del singolo documento no
+        stage_claims = [c for c in stage_all if c.get("type") != "missing" and not cp.is_absence(c.get("text", ""))]
         if stage_claims:  # l'analisi per tappe resta intera; la sintesi aggiunge la lettura d'insieme
             texts = {c["text"][:150] for c in stage_claims}
             claims[:] = stage_claims + [c for c in claims if c["text"][:150] not in texts and not c.get("stage")]
+        split = cp.split_absence(claims)  # fatto + «ma non fornisce dati»: il fatto resta, la lacuna va controllata
         verified = self.verify(claims, evidence)
         self.gap_notes: list[str] = []
         try:
@@ -1349,6 +1353,8 @@ class Runner:
         notes = []
         if verified:
             notes.append(f"Verificatore: {verified} affermazioni non sostenute esattamente dalle fonti spostate tra quelle da verificare.")
+        if split:
+            notes.append(f"{split} affermazioni divise tra il fatto e la lacuna che dichiaravano.")
         if gaps_dropped or gaps_narrowed:
             notes.append(f"Controllo delle lacune su tutte le evidenze: {gaps_dropped} lacune smentite e tolte, {gaps_narrowed} ridotte a ciò che manca davvero"
                          + (" (" + " | ".join(self.gap_notes[:4]) + ")" if self.gap_notes else "") + ".")
