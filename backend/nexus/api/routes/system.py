@@ -12,7 +12,10 @@ router = APIRouter(tags=["system"])
 async def health() -> HealthOut:
     # Asincrona: risponde dal ciclo di eventi senza passare per i thread, occupati dalla War Room. Render riavvia il
     # server se questa risposta supera 5 secondi.
-    return HealthOut(status="ok", version=__version__)
+    import os
+
+    # Commit del deploy (Render imposta RENDER_GIT_COMMIT): serve a sapere se una prova gira sul codice appena unito.
+    return HealthOut(status="ok", version=__version__, commit=os.environ.get("RENDER_GIT_COMMIT", "")[:12] or None)
 
 
 @router.get("/health/deep", summary="Verifica backend, database, ricerca nei documenti, coda delle ricerche e memoria")

@@ -260,6 +260,18 @@ def _year_of(d: str | None) -> int | None:
         return None
 
 
+def _run_of(db: Session, user: User, r: Report):
+    if not (r.origin or "").startswith("research_run:"):
+        return None
+    run = db.get(ResearchRun, int(r.origin.split(":", 1)[1]))
+    return run if run is not None and run.owner_id == user.id else None
+
+
+def _run_evidence_text(db: Session, user: User, r: Report) -> str:
+    run = _run_of(db, user, r)
+    return "\n".join(f"{e.get('label', '')} {e.get('text', '')}" for e in (run.evidence if run else []))
+
+
 def _coherence(db: Session, user: User, r: Report) -> list[dict]:
     """Coerenza tra grafici, tabelle, testo e fonti. Ogni problema: sezione, tipo, dettaglio."""
     import re
@@ -297,10 +309,13 @@ def _coherence(db: Session, user: User, r: Report) -> list[dict]:
             issues.append({"section": sec.title, "kind": "value", "detail": f"Nel testo {m['year']}: {', '.join(f'{v:g}' for v in m['text_values'])}; "
                            f"nel grafico «{m['series']}»: {m['data_value']:g}.", "sentence": m["sentence"]})
     text = " ".join(s.body for s in r.sections)
+    source_text = _run_evidence_text(db, user, r)
     for kind, n, label in (("figure_ref", n_fig, "Figura"), ("table_ref", n_tab, "Tabella")):
         # «Tabella 2 del rapporto CRS» rimanda a una tabella della fonte, non del rapporto.
         refs = {int(x) for x in re.findall(rf"\b{label}\s+(\d+)(?!\s+(?:del|della|dello|dei|delle|di|in|nel|nella|of)\b)", text, re.I)}
-        missing = sorted(i for i in refs if i > n)
+        eng = {"Figura": "Figure", "Tabella": "Table"}[label]
+        # «Tabella 2» che compare nei documenti della ricerca è la tabella della fonte (es. la Tabella 2 del CRS), non del rapporto.
+        missing = sorted(i for i in refs if i > n and not re.search(rf"\b(?:{label}|{eng})\s+{i}\b", source_text, re.I))
         if missing:
             issues.append({"section": "", "kind": kind, "detail": f"Il testo rimanda a {label} {', '.join(map(str, missing))}, ma il rapporto ne contiene {n}."})
     return issues
@@ -460,10 +475,8 @@ def _content_coverage(db: Session, user: User, r: Report) -> list[CheckItem]:
     """Per i rapporti di una ricerca: ogni documento raccolto è trattato nel testo e ogni sotto-domanda ha una risposta."""
     from ..research.text import terms
 
-    if not (r.origin or "").startswith("research_run:"):
-        return []
-    run = db.get(ResearchRun, int(r.origin.split(":", 1)[1]))
-    if run is None or run.owner_id != user.id:
+    run = _run_of(db, user, r)
+    if run is None:
         return []
     text = "\n".join(s.body for s in r.sections if s.key in ("analysis", "conclusions"))
     cited = set(int(x) for x in re.findall(r"\[@(\d+)", text))
@@ -503,6 +516,67 @@ def _content_coverage(db: Session, user: User, r: Report) -> list[CheckItem]:
         CheckItem(key="content_to_verify", label="Nessun dato resta «da verificare» sulle fonti", ok=not to_verify, blocking=True,
                   detail=(f"{len(to_verify)} da controllare (sezione Limiti): " + " | ".join(t[:90] for t in to_verify[:3])) if to_verify
                   else "Nessun dato in sospeso"),
+    ] + report_criteria(r, run)
+
+
+_META_TEXT = re.compile(r"\b(?:altri agenti|gli agenti|l['’]agente|questa affermazione|la tappa|le tappe|synthesizer|historian|skeptic)\b", re.I)
+_LABEL_LINE = re.compile(r"^\s*-?\s*\[([^\]]+)\]\s*(.+)$")
+
+
+def _sentences(body: str) -> list[str]:
+    out = []
+    for line in body.splitlines():
+        line = line.strip()
+        if not line or line.startswith("###") or line.startswith("[Testo redatto") or line.startswith("[Abstract"):
+            continue
+        m = _LABEL_LINE.match(line)
+        out += [m.group(2)] if m else [x for x in _SENT.split(line) if x.strip()]
+    return out
+
+
+def report_criteria(r: Report, run) -> list[CheckItem]:
+    """I quattro criteri di un rapporto nato da una ricerca (definiti dopo le prove sul Piano Marshall, 16/12/2026):
+    1. Analisi, Conclusioni e Abstract non contengono cifre che nessuna affermazione della ricerca riporta;
+    2. le lacune («mancano», «le fonti non forniscono…») stanno solo nei Limiti;
+    3. ogni affermazione compare con una sola classe (non «fatto» in una sezione e «da verificare» in un'altra);
+    4. nel testo non c'è la discussione tra agenti né il loro gergo («la tappa», «questa affermazione»)."""
+    from ..agents.completeness import is_absence
+
+    body = {s.key: s.body for s in r.sections}
+    prose_keys = ("analysis", "conclusions", "abstract")
+    claims = (run.result or {}).get("claims", []) if run else []
+    allowed = {n.replace(".", "").replace(",", "") for c in claims if c.get("type") != "missing"
+               for n in _NUM.findall(_CITE.sub("", c.get("text", "")))}
+    allowed |= {n.replace(".", "").replace(",", "") for n in _NUM.findall(" ".join(
+        [run.question if run else ""] + [c.get("stage", "") for c in claims]))}
+    labels = {e.get("label", "") for e in (run.evidence if run else [])}
+    bad_nums, gaps, meta = [], [], []
+    for k in prose_keys:
+        for sent in _sentences(body.get(k, "")):
+            clean = _CITE.sub("", sent)
+            for lab in labels:
+                clean = clean.replace(f"({lab})", "")
+            clean = re.sub(r"Punti da completare o verificare: \d+", "", clean)
+            extra = [n for n in _NUM.findall(clean) if n.replace(".", "").replace(",", "") not in allowed]
+            if extra:
+                bad_nums.append(f"{', '.join(extra[:3])} in «{sent[:90]}»")
+            if is_absence(sent) and not sent.startswith("Punti da completare"):
+                gaps.append(sent[:110])
+    for k in prose_keys + ("counterarguments",):
+        meta += [x[:110] for x in _sentences(body.get(k, "")) if _META_TEXT.search(x)]
+    limit_lines = [m.group(2) for ln in body.get("limitations", "").splitlines() if (m := _LABEL_LINE.match(ln))]
+    others = [x for k in prose_keys + ("counterarguments",) for x in _sentences(body.get(k, ""))]
+    twins = [t[:110] for t in limit_lines if _near_twin(t, [{"text": o} for o in others])]
+    ok_all = run is not None
+    return [
+        CheckItem(key="criteria_figures", label="Criterio 1 — Nel testo solo cifre riportate dalle affermazioni della ricerca",
+                  ok=ok_all and not bad_nums, blocking=True, detail=" | ".join(bad_nums[:3]) or "Tutte le cifre hanno un'affermazione"),
+        CheckItem(key="criteria_gaps", label="Criterio 2 — Le lacune stanno solo nei Limiti", ok=ok_all and not gaps, blocking=True,
+                  detail=" | ".join(gaps[:3]) or "Nessuna lacuna fuori dai Limiti"),
+        CheckItem(key="criteria_one_class", label="Criterio 3 — Ogni affermazione compare con una sola classe", ok=ok_all and not twins,
+                  blocking=True, detail=("Anche nei Limiti: " + " | ".join(twins[:3])) if twins else "Nessun doppione tra le sezioni"),
+        CheckItem(key="criteria_meta", label="Criterio 4 — Niente discussione tra agenti nel testo", ok=ok_all and not meta, blocking=True,
+                  detail=" | ".join(meta[:3]) or "Nessuna frase interna del motore"),
     ]
 
 
@@ -880,12 +954,37 @@ def _analysis_text(claims: list[dict], cite) -> str:
 
 def _is_absence(c: dict) -> bool:
     """Affermazione che dichiara un dato assente («le fonti non contengono…»): appartiene ai Limiti, non all'Analisi."""
-    from ..agents.completeness import _SAYS_ABSENT
-
     return c.get("type") != "missing" and bool(_SAYS_ABSENT.search(c.get("text", "")))
 
 
+def _near_twin(text: str, claims: list[dict]) -> dict | None:
+    """La stessa affermazione con piccole varianti («propose» / «stabilì»): almeno l'80% delle parole della più breve
+    compare nell'altra (frasi di almeno 8 parole, per non confondere affermazioni brevi diverse)."""
+    from ..research.text import terms
+
+    w = set(terms(text))
+    if len(w) < 8:
+        return None
+    for c in claims:
+        o = set(terms(c.get("text", "")))
+        # Lunghezze simili: una critica che riprende un fatto e aggiunge un'obiezione non è un doppione.
+        if len(o) >= 8 and max(len(w), len(o)) <= 1.4 * min(len(w), len(o)) and len(w & o) / min(len(w), len(o)) >= 0.8:
+            return c
+    return None
+
+
 _SENT = re.compile(r"(?<=[.!?])\s+(?=[A-ZÀ-Ý«\[])")
+
+
+class _Absence:
+    @staticmethod
+    def search(text: str):
+        from ..agents.completeness import is_absence
+
+        return is_absence(text) or None
+
+
+_SAYS_ABSENT = _Absence()
 
 
 def grounded_prose(text: str, claims: list[dict]) -> tuple[str, list[str]]:
@@ -894,16 +993,49 @@ def grounded_prose(text: str, claims: list[dict]) -> tuple[str, list[str]]:
     dove ogni lacuna è controllata contro le evidenze). Restituisce il testo e le frasi tolte."""
     from ..agents.completeness import _SAYS_ABSENT
 
-    allowed = {n.replace(".", "").replace(",", "") for c in claims if c.get("type") not in ("missing", "to_verify")
-               for n in _NUM.findall(_CITE.sub("", c.get("text", "")))}
+    from ..research.text import terms
+
+    shown = [c for c in claims if c.get("type") not in ("missing", "to_verify") and not _SAYS_ABSENT.search(c.get("text", ""))]
+    allowed = {n.replace(".", "").replace(",", "") for c in shown for n in _NUM.findall(_CITE.sub("", c.get("text", "")))}
+    vocab = {w for c in shown for w in terms(c.get("text", ""))}
     keep, dropped = [], []
     for sent in _SENT.split(text.strip()):
+        if not sent.strip():
+            continue
         nums = [n for n in _NUM.findall(_CITE.sub("", sent)) if n.replace(".", "").replace(",", "") not in allowed]
-        if nums or _SAYS_ABSENT.search(sent):
+        content = {w for w in terms(sent) if len(w) > 3}
+        # Una frase dell'AI deve parlare delle cose che le affermazioni dicono: almeno metà delle sue parole di contenuto.
+        ungrounded = len(content) >= 4 and len(content & vocab) / len(content) < 0.5
+        if nums or _SAYS_ABSENT.search(sent) or ungrounded or _twin_of_unshown(sent, claims):
             dropped.append(sent)
         else:
             keep.append(sent)
     return " ".join(keep).strip(), dropped
+
+
+def _twin_of_unshown(sent: str, claims: list[dict]) -> bool:
+    """La frase ripete un'affermazione che sta nei Limiti (da verificare o mancante): non può stare anche nel testo."""
+    return _near_twin(sent, [c for c in claims if c.get("type") in ("missing", "to_verify")]) is not None
+
+
+_RANK = {"to_verify": 0, "missing": 0, "hypothesis": 1, "interpretation": 2, "estimate": 3, "documented_fact": 4}
+
+
+def one_class(claims: list[dict]) -> int:
+    """Stessa affermazione con piccole varianti e classi diverse (es. «propose» fatto documentato, «stabilì» da
+    verificare): resta una sola copia, con la classe più prudente. Restituisce quante copie sono state tolte."""
+    out: list[dict] = []
+    removed = 0
+    for c in claims:
+        twin = _near_twin(c.get("text", ""), out)
+        if twin is None:
+            out.append(c)
+            continue
+        removed += 1
+        if _RANK.get(c.get("type"), 2) < _RANK.get(twin.get("type"), 2):
+            out[out.index(twin)] = c  # la copia più prudente prende il posto dell'altra
+    claims[:] = out
+    return removed
 
 
 def _conclusions(res: dict, claims: list[dict], cite) -> str:
@@ -917,16 +1049,17 @@ def _conclusions(res: dict, claims: list[dict], cite) -> str:
         lines, seen = [], set()
         for c in claims:
             st = c.get("stage")
-            if st and st not in seen and c.get("type") == "documented_fact":
+            if st and st not in seen and c.get("type") == "documented_fact" and not _is_absence(c):
                 seen.add(st)
                 lines.append(f"- {st}: {c['text']} {cite(c.get('evidence', []))}".rstrip())
         lines += [f"- {c['text']} {cite(c.get('evidence', []))}".rstrip() for c in claims
-                  if not c.get("stage") and c.get("type") in ("interpretation", "documented_fact")][:3]
+                  if not c.get("stage") and c.get("type") in ("interpretation", "documented_fact") and not _is_absence(c)][:3]
         missing = sum(1 for c in claims if c.get("type") in ("missing", "to_verify") or _is_absence(c))
         if missing:
             lines.append(f"- Punti da completare o verificare: {missing}, elencati nei Limiti.")
         return "In sintesi, tappa per tappa:\n" + "\n".join(lines)
-    keep = [c for c in claims if c.get("type") == "documented_fact" and c.get("support", "strong") in ("strong", "partial")][:5]
+    keep = [c for c in claims if c.get("type") == "documented_fact" and c.get("support", "strong") in ("strong", "partial")
+            and not _is_absence(c)][:5]
     lines = [f"- {c['text']} {cite(c.get('evidence', []))}".rstrip() for c in keep]
     missing = sum(1 for c in claims if c.get("type") in ("missing", "to_verify") or _is_absence(c))
     if missing:
@@ -1015,19 +1148,23 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
         return " ".join(list(dict.fromkeys(parts))[:4])
 
     res = run.result
-    claims = res.get("claims", [])
+    claims = [dict(c) for c in res.get("claims", [])]
+    one_class(claims)
     r = create_report(db, user, ReportCreate(title=f"Ricerca: {run.question[:280]}", project_id=run.project_id), origin=f"research_run:{run.id}")
     r.contains_ai_text = run.mode == "ai"
     no_abstract = ("[Abstract non generato: la sintesi AI non è riuscita o la ricerca è in modalità locale. "
                    "Le affermazioni sostenute sono nelle sezioni Analisi e Conclusioni.]")
     abstract, dropped_abs = grounded_prose(res.get("abstract") or "", claims)
+    series_labels = " ".join(e.get("label", "") for e in run.evidence if e.get("kind") == "series")
+    if re.search(r"\bGermany\b", series_labels) and not re.search(r"West|Federal|FRG", series_labels):
+        abstract = re.sub(r"\bGermania (?:occidentale|Ovest)\b", "Germania", abstract)
     by_text = {c["text"][:150]: c for c in claims}
     _META = re.compile(r"\b(?:altri agenti|gli agenti|l['’]agente|agente \w+|historian|economist|synthesizer)\b", re.I)
 
     def critique_line(c: dict) -> str | None:
         if _META.search(c.get("text", "")):
             return None  # discussione tra agenti, non contenuto del rapporto
-        twin = by_text.get(c["text"][:150])
+        twin = by_text.get(c["text"][:150]) or _near_twin(c["text"], claims)
         if twin is not None:
             return None  # stessa affermazione già nel rapporto con la sua classe (niente «fatto» qui e «da verificare» nei Limiti)
         return f"- [{CLAIM_LABEL.get(c.get('type'), c.get('type'))}] {c['text']} {cite(c.get('evidence', []))}".rstrip()
@@ -1250,6 +1387,20 @@ def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> l
         elif failed:
             notes.append(f"- Stesura AI di «{key}» scartata dai controlli ({(reasons[0] if reasons else 'errore del servizio')[:240]}): "
                          "resta il testo del motore, che riporta le stesse affermazioni con le loro citazioni.")
+    fixed = 0
+    for key in ("abstract", "counterarguments", "conclusions"):  # revisione dell'italiano, a contenuto invariato
+        src = body.get(key, "")
+        if not src.strip() or src.startswith("["):
+            continue
+        try:
+            out = _proofread(client, src)
+        except llm.ProviderError:
+            out = None
+        if out and out != src:
+            body[key] = out
+            fixed += 1
+    if fixed:
+        notes.append(f"- Revisione dell'italiano (modello AI di NEXUS) su {fixed} sezioni, con cifre, citazioni e contenuto controllati riga per riga.")
     if body.get("abstract", "").startswith("[Abstract non generato") and not body.get("conclusions", "").startswith("["):
         try:
             res = client.complete(system, f"Domanda di ricerca: {question}\n\nScrivi un abstract di 4-6 frasi, senza citazioni, "
@@ -1261,6 +1412,31 @@ def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> l
         except llm.ProviderError:
             pass
     return notes
+
+
+def _proofread(client, text: str) -> str | None:
+    """Correzione di grammatica e refusi con controllo riga per riga: stesse righe, stesse etichette [Classe], stesse
+    citazioni, stesse cifre e almeno il 75% delle parole di contenuto. Se un controllo non passa, resta il testo originale."""
+    from ..agents import prompts
+    from ..research.text import terms
+
+    res = client.complete(prompts.ROLES["proofreader"], f"Testo da correggere:\n{text}", 3000)
+    new = res.text.strip()
+    a, b = [x for x in text.splitlines() if x.strip()], [x for x in new.splitlines() if x.strip()]
+    if len(a) != len(b):
+        return None
+    for x, y in zip(a, b):
+        lx, ly = _LABEL_LINE.match(x), _LABEL_LINE.match(y)
+        if (lx and lx.group(1)) != (ly and ly.group(1)) or _cited_ids(x) != _cited_ids(y):
+            return None
+        if sorted(re.findall(r"\d+", x)) != sorted(re.findall(r"\d+", y)):
+            return None
+        wx, wy = set(terms(x)), set(terms(y))
+        if wx and len(wx & wy) / len(wx) < 0.75:
+            return None
+        if _SAYS_ABSENT.search(y) and not _SAYS_ABSENT.search(x):
+            return None  # il revisore non può aggiungere lacune
+    return "\n".join(b) if "\n" in text else " ".join(b)
 
 
 def _cited_ids(text: str) -> set[str]:
@@ -1286,8 +1462,6 @@ def _unfaithful(src: str, text: str, citations: bool = True) -> str:
     extra = [n for n in _NUM.findall(_CITE.sub("", text)) if n.replace(".", "").replace(",", "") not in nums_src]
     if extra:
         probs.append("cifre non presenti nel testo di partenza: " + ", ".join(dict.fromkeys(extra[:6])))
-    from ..agents.completeness import _SAYS_ABSENT
-
     if _SAYS_ABSENT.search(text) and not _SAYS_ABSENT.search(src):
         probs.append("dichiara dati mancanti che il testo di partenza non dichiara (le lacune vanno solo nei Limiti)")
     return "; ".join(probs)
