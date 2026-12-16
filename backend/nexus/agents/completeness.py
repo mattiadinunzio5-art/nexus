@@ -191,11 +191,44 @@ def drop_false_series_gaps(claims: list[dict], evidence: list[dict]) -> int:
     return removed
 
 
-_SAYS_ABSENT = re.compile(r"non (?:contengono|contiene|riportano|riporta|forniscono|fornisce|indicano|includono)|"
-                          r"non (?:sono |vengono |è )?(?:riportat|disponibil|present|fornit|indicat)|\bmanca(?:no|nti)?\b|\bassent[ie]\b|"
-                          r"assenza di|non si dispone|lacun[ae]|non consent\w* di (?:verificare|ricostruire|stabilire|quantificare)|"
-                          r"non permett\w* di (?:verificare|ricostruire|stabilire|quantificare)|(?:alcuna|nessuna) informazion|"
-                          r"non (?:è|sono) (?:possibile|possibili) (?:verificare|ricostruire|quantificare)", re.I)
+# --- Dichiarazioni di assenza («le fonti non contengono…») -----------------------------------------------------------
+# Non un elenco di frasi fatte (l'AI ne inventa sempre di nuove) ma la struttura: una parola di assenza, oppure un
+# riferimento alle fonti seguito da una negazione e da un verbo che dice cosa le fonti riportano o permettono.
+_ABSENT_WORD = re.compile(r"\bmanca(?:no|nte|nti|va|vano)?\b|\bmancanz|\bassent[ie]\b|\bassenza\b|\blacun[ae]\b|"
+                          r"\bnon si dispone\b|\bnon (?:è|e') dato (?:sapere|conoscere)|\b(?:alcuna|nessuna) informazion|"
+                          r"\bnessun (?:dato|riferimento|elemento|riscontro|documento)\b|\bnon (?:è|sono) (?:stat[oaie] )?"
+                          r"(?:possibil[ei]|reperit|trovat|individuat|disponibil|ricostruibil|quantificabil|verificabil)", re.I)
+_SOURCE_WORD = re.compile(r"\b(?:fonti|fonte|evidenze|evidenza|documenti|documento|documentazione|materiale|materiali|testi|testo|"
+                          r"atti|archivi|tabelle|tabella|serie|dati disponibili|dati raccolti|informazioni disponibili)\b", re.I)
+_NEG_REPORT = re.compile(r"\b(?:non|né|ne)\s+(?:(?:lo|la|li|le|ne|ci|vi|si)\s+)?(?:\w+\s+){0,2}?"
+                         r"(?:contien|conten|riport|fornisc|forni|indic|includ|specific|precis|consent|permett|menzion|offr|"
+                         r"document|chiarisc|dettagli|quantific|dic[eo]|dicon|citan|cita\b|tratt|riguard|copr|present|registr|"
+                         r"rend\w* possibil|danno|dà|da conto|attest|riferisc|mostran?o (?:i|il|la|le|gli) dat)", re.I)
+_NEG_STATE = re.compile(r"\bnon (?:sono|è|risulta|risultano|vengono|viene) (?:\w+ ){0,2}?(?:riportat|disponibil|present|fornit|"
+                        r"indicat|document|specificat|quantificat|precisat)", re.I)
+
+
+def is_absence(text: str) -> bool:
+    """La frase dichiara che un dato non c'è («le fonti a disposizione non forniscono alcuna informazione», «le evidenze
+    non consentono di verificare gli importi», «tali dati restano mancanti»)."""
+    t = text or ""
+    if _ABSENT_WORD.search(t) or _NEG_STATE.search(t):
+        return True
+    for m in _SOURCE_WORD.finditer(t):  # «le fonti … non forniscono», entro poche parole
+        if _NEG_REPORT.search(t[m.end():m.end() + 90]):
+            return True
+    return False
+
+
+class _AbsenceMatcher:
+    """Compatibilità: `_SAYS_ABSENT.search(t)` come prima, ma con il rilevatore strutturale."""
+
+    @staticmethod
+    def search(text: str):
+        return is_absence(text) or None
+
+
+_SAYS_ABSENT = _AbsenceMatcher()
 _GDP_TOPIC = re.compile(r"\bPIL\b|prodotto interno|pil pro capite|reddito pro capite|\bGDP\b", re.I)
 _COUNTRY_TOPIC = re.compile(r"singoli paesi|per paese|ciascun paese|paesi (?:beneficiari|riceventi)|ricevut[io] dai", re.I)
 _AMOUNT_TOPIC = re.compile(r"\bimport[io]\b|stanziat|autorizzat|\bfondi\b|somme|dotazion", re.I)
@@ -305,9 +338,36 @@ def apply_glossary(claims: list[dict]) -> None:
             t = re.sub(rx, rep, t)
         t = re.sub(r"\b([Ll])a il\b", "il", t)
         t = italian_decimals(t)
+        t = strip_meta_lead(t)
         if _US_CONTEXT.search(t):  # il legislativo degli Stati Uniti è il Congresso, non il Parlamento
             t = re.sub(r"\b(il|del|al|dal|nel|sul|Il|Del|Al|Dal|Nel|Sul) Parlamento\b", r"\1 Congresso", t)
         c["text"] = t
+
+
+_META_LEAD = re.compile(r"^(?:L['’]interpretazione di questa affermazione|Questa affermazione|L['’]affermazione(?: precedente)?|"
+                        r"Questa tappa|La tappa)\s+(?:indica|suggerisce|mostra|evidenzia|significa|implica)\s+che\s+", re.I)
+
+
+def strip_meta_lead(t: str) -> str:
+    """«L'interpretazione di questa affermazione indica che X» → «X»: il gergo del motore non va nel rapporto."""
+    m = _META_LEAD.match(t)
+    if not m:
+        return t
+    rest = t[m.end():]
+    return rest[:1].upper() + rest[1:]
+
+
+def align_series_names(claims: list[dict], evidence: list[dict]) -> int:
+    """Un paese col nome della serie citata: la serie «Germany» di Maddison/OWID non è la «Germania occidentale»."""
+    ev = {e["id"]: e for e in evidence}
+    n = 0
+    for c in claims:
+        labels = " ".join(ev[i].get("label", "") for i in c.get("evidence", []) if i in ev and ev[i].get("kind") == "series")
+        if re.search(r"\bGermany\b", labels) and not re.search(r"West|Federal|FRG", labels):
+            t = re.sub(r"\bGermania (?:occidentale|Ovest)\b", "Germania", c.get("text", ""))
+            if t != c.get("text"):
+                c["text"], n = t, n + 1
+    return n
 
 
 _US_CONTEXT = re.compile(r"Stati Uniti|statunitens|\bUSA\b|\bU\.S\.|american[aoie]|Truman|Congresso|Economic Cooperation|"

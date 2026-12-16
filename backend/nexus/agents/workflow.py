@@ -1307,11 +1307,20 @@ class Runner:
         """Controlli finali del motore: documenti trascurati dalla sintesi, articoli citati dalla loro fonte e «dati mancanti»
         che i documenti invece contengono."""
         claims = result.setdefault("claims", [])
-        stage_claims = [c for c in (analyses or {}).get("historian", []) if c.get("stage")]
+        # Lacune di una singola tappa («questo documento non tratta X») non sono lacune della ricerca: X può stare in un
+        # altro documento. Le lacune vengono solo dalla sintesi e passano dal controllo su tutte le evidenze.
+        stage_claims = [c for c in (analyses or {}).get("historian", []) if c.get("stage")
+                        and c.get("type") != "missing" and not cp.is_absence(c.get("text", ""))]
         if stage_claims:  # l'analisi per tappe resta intera; la sintesi aggiunge la lettura d'insieme
             texts = {c["text"][:150] for c in stage_claims}
             claims[:] = stage_claims + [c for c in claims if c["text"][:150] not in texts and not c.get("stage")]
         verified = self.verify(claims, evidence)
+        self.gap_notes: list[str] = []
+        try:
+            gaps_dropped, gaps_narrowed = self.verify_gaps(claims, evidence)
+        except Exception as exc:  # noqa: BLE001
+            gaps_dropped, gaps_narrowed = 0, 0
+            self.step("gap_checker", status="failed", executor="local", summary="Controllo delle lacune non riuscito.", error=str(exc)[:300])
         try:
             restored = self._restore_uncovered(claims, evidence, analyses or {})
             linked = link_article_sources(claims, evidence)
@@ -1330,6 +1339,7 @@ class Runner:
             contradicted += cp.flag_false_gaps(claims, evidence)
             gap_added += cp.add_evidence_gaps(claims, evidence)
             fix_italian(claims)
+            cp.align_series_names(claims, evidence)
             cp.apply_glossary(claims)
             english = cp.flag_english(claims)
             twins += drop_meta_claims(claims) + cp.drop_repeated_hypotheses(claims, _words)
@@ -1339,6 +1349,9 @@ class Runner:
         notes = []
         if verified:
             notes.append(f"Verificatore: {verified} affermazioni non sostenute esattamente dalle fonti spostate tra quelle da verificare.")
+        if gaps_dropped or gaps_narrowed:
+            notes.append(f"Controllo delle lacune su tutte le evidenze: {gaps_dropped} lacune smentite e tolte, {gaps_narrowed} ridotte a ciò che manca davvero"
+                         + (" (" + " | ".join(self.gap_notes[:4]) + ")" if self.gap_notes else "") + ".")
         if restored:
             notes.append(f"{restored} affermazioni degli agenti reintegrate perché la sintesi non citava alcuni documenti raccolti.")
         if twins:
@@ -1426,6 +1439,82 @@ class Runner:
             self.step("verifier", status="executed", executor="ai", summary=f"{len(batch)} affermazioni verificate, {n_bad} non sostenute esattamente",
                       output={"checked": len(batch), "flagged": n_bad}, res=res)
         return flagged
+
+    GAPS_MAX = 10
+    GAPS_BATCH = 5
+
+    def verify_gaps(self, claims: list[dict], evidence: list[dict]) -> tuple[int, int]:
+        """Controllo AI delle lacune: ogni «dato mancante» (o frase che dichiara un'assenza) confrontato con le evidenze più
+        vicine per argomento, di TUTTA la ricerca e in entrambe le lingue. Una lacuna smentita si toglie (con il motivo nelle
+        note); una lacuna parziale si riscrive limitandola a ciò che manca davvero. Restituisce (tolte, ridotte).
+        Senza AI restano i controlli deterministici (flag_false_gaps, _recheck_missing)."""
+        if not self.client:
+            return 0, 0
+        from ..research.crosslang import translations
+
+        gaps = [c for c in claims if c.get("type") == "missing" or (c.get("type") in ("interpretation", "documented_fact")
+                                                                     and cp.is_absence(c.get("text", "")))][:self.GAPS_MAX]
+        if not gaps:
+            return 0, 0
+        docs = [(e, set(terms(f"{e.get('label', '')} {e.get('text', '')}"))) for e in evidence if e.get("kind") in ("passage", "event")]
+        series = [e for e in evidence if e.get("kind") == "series"]
+        dropped, narrowed = 0, 0
+        for b in range(0, len(gaps), self.GAPS_BATCH):
+            batch = gaps[b:b + self.GAPS_BATCH]
+            t0 = time.perf_counter()
+
+            def prompt(k: float, batch=batch) -> str:
+                parts = []
+                for n, c in enumerate(batch, start=1):
+                    want = set(terms(c["text"] + " " + " ".join(translations(c["text"]))))
+                    near = [e for e, w in sorted(docs, key=lambda d: len(want & d[1]), reverse=True)[:4] if want & w]
+                    # Una lacuna in italiano e una fonte in inglese possono non avere parole in comune: ogni documento della
+                    # ricerca è comunque rappresentato dal suo passaggio con più cifre, così il controllo vede tutte le fonti.
+                    seen_docs = {(e.get("ref") or {}).get("document_id") or e["id"] for e in near}
+                    for e, _ in sorted(docs, key=lambda d: len(_figures(d[0].get("text", ""))), reverse=True):
+                        key = (e.get("ref") or {}).get("document_id") or e["id"]
+                        if len(near) >= 8:
+                            break
+                        if key not in seen_docs:
+                            seen_docs.add(key)
+                            near.append(e)
+                    srcs = [wrap_untrusted(e["id"], e.get("label", ""), _excerpt(e.get("text", ""), c["text"], int(600 * k)))
+                            for e in near]
+                    srcs += [wrap_untrusted(e["id"], e.get("label", ""), _excerpt(e.get("text", ""), c["text"], int(300 * k)))
+                             for e in series[:6]]
+                    parts.append(f"{n}. LACUNA: {c['text']}\n" + "\n".join(srcs))
+                return "Lacune da controllare:\n\n" + "\n\n".join(parts)
+            try:
+                data, res = self.ai("gap_checker", prompt, max_tokens=2500)
+            except Exception as exc:  # noqa: BLE001 - la ricerca continua con i controlli deterministici
+                self.step("gap_checker", status="failed", executor="ai", summary="Controllo AI delle lacune non riuscito: restano i controlli automatici.",
+                          error=str(exc)[:500], t0=t0)
+                continue
+            ids = {e["id"] for e in evidence}
+            n_drop = n_fix = 0
+            for chk in data.get("checks") or []:
+                c = _match_check(batch, chk)
+                if c is None or c.get("_drop"):
+                    continue
+                verdict = chk.get("verdict")
+                if verdict == "contradicted" and str(chk.get("evidence", "")).strip() in ids and str(chk.get("quote", "")).strip():
+                    c["_drop"] = True
+                    self.gap_notes.append(f"«{c['text'][:120]}» — smentita da {chk['evidence']}: «{str(chk['quote'])[:160]}»")
+                    n_drop += 1
+                elif verdict == "partial":
+                    fixed = str(chk.get("fixed_text") or "").strip()
+                    if fixed and set(re.findall(r"\d+", fixed)) <= set(re.findall(r"\d+", c["text"])) and cp.is_absence(fixed):
+                        c["text"], c["type"] = fixed, "missing"
+                        n_fix += 1
+                elif verdict == "confirmed":
+                    c["gap_checked"] = True
+            claims[:] = [c for c in claims if not c.pop("_drop", False)]
+            dropped += n_drop
+            narrowed += n_fix
+            self.step("gap_checker", status="executed", executor="ai", res=res,
+                      summary=f"{len(batch)} lacune controllate su tutte le evidenze: {n_drop} smentite e tolte, {n_fix} ridotte",
+                      output={"checked": len(batch), "dropped": n_drop, "narrowed": n_fix})
+        return dropped, narrowed
 
     def _restore_uncovered(self, claims: list[dict], evidence: list[dict], analyses: dict) -> int:
         """Documenti tra le evidenze che la sintesi non cita: si riportano le affermazioni degli agenti che li usano."""

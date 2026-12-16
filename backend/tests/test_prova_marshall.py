@@ -117,4 +117,97 @@ def test_reference_marshall_report_meets_acceptance_criteria(client):
     assert "13.325,8" not in body["counterarguments"]                                   # (3) solo nei Limiti, come da verificare
     assert "altri agenti" not in body["counterarguments"]                               # (4)
     assert "Marshall propose" not in body["counterarguments"]                           # (3) variante quasi identica
+    # Gli stessi criteri li controlla NEXUS: il rapporto può risultare non pronto per altri motivi, ma non per questi.
+    chk = {c.key: c for c in studio.check(db, user, rep.id).checklist}
+    for key in ("criteria_figures", "criteria_gaps", "criteria_one_class", "criteria_meta"):
+        assert chk[key].ok, (key, chk[key].detail)
     db.close()
+
+
+
+def test_absence_detector_recognises_new_phrasings_and_not_facts():
+    yes = ["Le fonti a disposizione non forniscono alcuna informazione sugli scopi della legge.",
+           "Pertanto tali dati restano mancanti e non possono essere ricostruiti sulla base del materiale consultato.",
+           "Le evidenze non consentono di verificare puntualmente gli importi autorizzati.",
+           "Il materiale non dà conto delle somme effettivamente ricevute.",
+           "Non è stato possibile ricostruire il totale complessivo."]
+    no = ["Il Congresso non approvò l'intera somma richiesta da Truman.",
+          "Senza la ripresa economica non ci sarebbe stabilità politica né pace sicura.",
+          "La legge non richiede alla Cina di aderire a un programma europeo congiunto.",
+          "Le spedizioni di grano dall'Europa orientale non raggiungeranno il livello prebellico.",
+          "I dati del PIL mostrano una crescita del 41,6% in Italia."]
+    assert all(cp.is_absence(t) for t in yes)
+    assert not any(cp.is_absence(t) for t in no)
+
+
+def test_report_criteria_flag_a_report_that_breaks_them(client):
+    """Il controllo di NEXUS segnala i quattro criteri anche su un testo modificato a mano dopo la creazione."""
+    from nexus.models import ResearchRun, User
+    from nexus.services import studio
+
+    db = client.app.state.database.session_factory()
+    user = db.query(User).order_by(User.id).first()
+    fact = {"type": "documented_fact", "evidence": [],
+            "text": "Il Congresso degli Stati Uniti autorizzò 5,3 miliardi di dollari per il primo anno del programma europeo di ripresa."}
+    run = ResearchRun(owner_id=user.id, question="Piano Marshall", mode="local", status="approved", evidence=[], plan={},
+                      result={"claims": [fact], "limitations": []})
+    db.add(run)
+    db.commit()
+    rep = studio.from_research_run(db, user, run.id)
+    for s in rep.sections:
+        if s.key == "analysis":
+            s.body += ("\n\nGli aiuti furono 13.325,8 milioni. Le fonti non forniscono alcuna informazione sul PIL. "
+                       "Gli altri agenti hanno sbagliato.")
+        if s.key == "limitations":
+            s.body = ("- [Da verificare] Il Congresso degli Stati Uniti stanziò 5,3 miliardi di dollari per il primo anno "
+                      "del programma europeo di ripresa.")
+    db.commit()
+    chk = {c.key: c for c in studio.check(db, user, rep.id).checklist}
+    assert not chk["criteria_figures"].ok and "13.325,8" in chk["criteria_figures"].detail
+    assert not chk["criteria_gaps"].ok and not chk["criteria_meta"].ok
+    assert not chk["criteria_one_class"].ok
+    db.close()
+
+
+def test_one_class_keeps_the_most_prudent_copy():
+    from nexus.services.studio import one_class
+
+    claims = [{"type": "documented_fact", "text": "Nel discorso di Harvard del 5 giugno 1947 Marshall propose che l'iniziativa per la "
+                                                   "ripresa dovesse partire dall'Europa stessa con un accordo congiunto delle nazioni europee."},
+              {"type": "to_verify", "text": "Nel discorso di Harvard del 5 giugno 1947 Marshall stabilì che l'iniziativa per la "
+                                            "ripresa doveva partire dall'Europa stessa con un accordo congiunto delle nazioni europee."},
+              {"type": "documented_fact", "text": "Il Congresso autorizzò 5,3 miliardi di dollari per il primo anno del programma."}]
+    assert one_class(claims) == 1
+    assert [c["type"] for c in claims] == ["to_verify", "documented_fact"]
+
+
+def test_ai_gap_checker_drops_contradicted_gaps_and_keeps_confirmed_ones():
+    """Il controllo delle lacune legge TUTTE le evidenze (anche in inglese): «non riportano gli importi del primo anno»
+    smentita da «$5.3 billion» si toglie; una lacuna vera resta, marcata come controllata."""
+    import json
+    from types import SimpleNamespace
+
+    from nexus.agents.workflow import Runner
+
+    prompts_seen = []
+
+    class Fake:
+        provider, model = "fake", "fake"
+
+        def complete(self, system, user, max_tokens=4000):
+            prompts_seen.append(user)
+            return SimpleNamespace(text=json.dumps({"checks": [
+                {"n": 1, "start": "Le fonti non riportano gli importi", "verdict": "contradicted", "evidence": "E1",
+                 "quote": "Congress authorized $5.3 billion over a one-year period"},
+                {"n": 2, "start": "Mancano i verbali delle sedute", "verdict": "confirmed"}]}))
+
+    r = Runner.__new__(Runner)
+    r.client, r.gap_notes, r.steps_log = Fake(), [], []
+    r.step = lambda *a, **k: r.steps_log.append(k.get("summary"))
+    ev = [{"id": "E1", "kind": "passage", "label": "CRS R45079", "text": "Congress authorized $5.3 billion over a one-year period."}]
+    claims = [{"type": "missing", "text": "Le fonti non riportano gli importi autorizzati per il primo anno."},
+              {"type": "missing", "text": "Mancano i verbali delle sedute dell'OECE sul riparto degli aiuti."},
+              {"type": "documented_fact", "text": "Il Piano durò dal 1948 al 1952.", "evidence": ["E1"]}]
+    assert r.verify_gaps(claims, ev) == (1, 0)
+    assert [c["text"][:20] for c in claims] == ["Mancano i verbali de", "Il Piano durò dal 19"]
+    assert claims[0].get("gap_checked") and "5.3 billion" in prompts_seen[0] and "E1" in r.gap_notes[0]

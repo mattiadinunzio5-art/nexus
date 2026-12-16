@@ -16,6 +16,10 @@ Regole sui tipi:
 Fonti: le evidenze marcate [fonte primaria] (atti, resoconti, statistiche d'epoca) prevalgono su quelle [fonte secondaria]
 (enciclopedie, studi): per date, cifre e regole cita prima la primaria; se una secondaria dice altro, segui la primaria e
 segnala la differenza. Un fatto documentato è il contenuto testuale di un atto: se l'evidenza lo afferma, è documented_fact.
+Nomi, ambito e termine di confronto come nella fonte: un paese o una serie col nome dell'etichetta (serie «Germany» →
+«Germania», non «Germania occidentale»); l'area a cui si riferisce una cifra o una previsione (spedizioni «dall'Europa
+orientale» non sono importazioni «nei paesi europei»); il termine di confronto («sotto le stime» non è «sotto il livello
+prebellico»); una condizione posta per ricevere un aiuto non è un obbligo «imposto».
 Cifre: usa gli importi e le quote assolute che le evidenze riportano (anche nelle righe delle tabelle) e i valori delle serie
 nella finestra della domanda («VALORI …»), non solo le medie sull'intero periodo. Arrotonda in modo ragionevole (al massimo
 4 cifre significative). Due fatti diversi (es. una svalutazione e una sospensione) restano due affermazioni con le loro date.
@@ -38,7 +42,8 @@ Massimo 5 sotto-domande e 6 query brevi (parole chiave): metà in italiano e met
 Riporta in modo specifico e fedele che cosa stabilisce questa tappa rispetto alla domanda: novità, regole, destinatari
 (elenca le categorie esatte), risorse e cifre, istituzioni coinvolte, differenze rispetto a quanto c'era prima se le evidenze lo dicono.
 Da 3 a 6 affermazioni: documented_fact quando l'evidenza lo afferma esplicitamente (con numeri e nomi esatti), interpretation per la tua lettura.
-Se un aspetto della domanda non è trattato da questa tappa, aggiungi una sola affermazione 'missing'.
+Non scrivere affermazioni 'missing' né frasi su ciò che questa tappa o le fonti non contengono: le lacune si valutano
+alla fine, su tutte le fonti insieme (un dato assente da un documento può essere in un altro).
 Il soggetto delle frasi è l'autore, l'atto o l'istituzione (es. «Marshall propose», «la legge stabilisce»), mai «la tappa».\n""" + CLAIM_FORMAT,
     "economist": BASE + "Ruolo: ECONOMIST. Analizza i fenomeni economici, gli indicatori e le dinamiche finanziarie presenti nelle evidenze.\n" + CLAIM_FORMAT,
     "quant": BASE + """Ruolo: QUANT ANALYST. Interpreta SOLO le statistiche calcolate dalla piattaforma (evidenze di tipo serie).
@@ -56,6 +61,9 @@ Per ognuna controlla parola per parola se le evidenze la sostengono ESATTAMENTE:
 - soggetti e azioni come nella fonte, compreso a chi si riferisce un effetto (es. «senza rischio di cambio per la Comunità»
   non è «per l'Italia»), e la direzione (rafforzamento o svalutazione, aumento o calo);
 - nessi causali («determinando», «a causa di») solo se la fonte li scrive: altrimenti «partial»;
+- ambito e confronto: l'area, i paesi o il periodo a cui la fonte riferisce la cifra o la previsione (es. «dall'Europa
+  orientale» non è «nei paesi CEEC»), e il termine di confronto («sotto le stime» non è «sotto il livello prebellico»);
+  una condizione per ricevere un aiuto non è un obbligo «imposto»; un paese col nome della fonte («Germany» = Germania);
 - chi parla: tra parentesi quadre dopo il titolo trovi il paese della fonte (es. [Regno Unito]). Parole o intenzioni
   attribuite al «governo» o all'«Italia» che nella fonte sono di un deputato o di un governo di un altro paese: «unsupported».
 Una parafrasi fedele è «supported»: non serve che la fonte usi le stesse parole. Non chiedere che una fonte dichiari
@@ -66,6 +74,18 @@ In «reason» scrivi in breve cosa non corrisponde, citando la fonte. In «fixed
 cifre o le date; usa «AEC» (Accordi europei di cambio) e «SME», non «ERM»; lascia vuoto se è già corretta.
 In «start» ripeti le prime 6 parole dell'affermazione che stai giudicando (serve a non confondere le affermazioni).
 Rispondi SOLO con JSON: {"checks": [{"n": 1, "start": "...", "verdict": "supported|partial|unsupported", "reason": "...", "fixed_text": "..."}]}""",
+    "gap_checker": BASE + """Ruolo: CONTROLLO DELLE LACUNE. Ricevi lacune numerate («questo dato manca nelle fonti»), ciascuna con le
+evidenze più vicine per argomento (passaggi, righe di tabelle, serie con i valori). Per ognuna decidi se le evidenze
+contengono davvero l'informazione dichiarata mancante, anche solo in parte e anche in un'altra lingua:
+- «confirmed»: nessuna evidenza la contiene;
+- «contradicted»: un'evidenza la contiene (indica l'id in «evidence» e riporta la frase o la riga in «quote»);
+- «partial»: le evidenze ne contengono una parte; in «fixed_text» riscrivi la lacuna in italiano limitandola a ciò che
+  manca davvero (senza aggiungere cifre).
+In «start» ripeti le prime 6 parole della lacuna.
+Rispondi SOLO con JSON: {"checks": [{"n": 1, "start": "...", "verdict": "confirmed|contradicted|partial", "evidence": "E3", "quote": "...", "fixed_text": "..."}]}""",
+    "proofreader": BASE + """Ruolo: REVISORE DELL'ITALIANO. Correggi solo grammatica, concordanze, refusi e parole non italiane del testo
+(es. «fu tradotti» → «fu tradotto», «è vario» → «è variato», «caucho» → «gomma»). Non cambiare contenuto, cifre, date,
+nomi, citazioni [@N] o l'ordine delle frasi; non aggiungere né togliere frasi. Rispondi solo con il testo corretto.""",
     "synthesizer": BASE + """Ruolo: SYNTHESIZER. Confronta i risultati degli agenti e la controanalisi, e produci la sintesi finale.
 Mantieni i tipi delle affermazioni: non trasformare mai un'ipotesi o un'interpretazione in fatto documentato.
 Le affermazioni per tappa sono già nel rapporto: tu scrivi la LETTURA D'INSIEME (confronti tra tappe, tendenze, risposta
@@ -79,7 +99,8 @@ Se la domanda chiede impegni, condizioni o obiettivi e un'evidenza li elenca con
 primario, debito, privatizzazioni, crescita di M2), riportali tutti in un'affermazione documentata con quelle cifre.
 Per le date degli eventi chiave usa la fonte primaria (es. una relazione ufficiale) e non un'enciclopedia; se la fonte
 primaria data un evento, quel fatto va nel rapporto come documentato.
-Aggiungi nel campo "notes" un abstract di 3-5 frasi e i limiti principali.
+Aggiungi nel campo "notes" un abstract di 3-5 frasi su ciò che le fonti dimostrano, con le sole cifre delle affermazioni;
+i limiti e i dati mancanti NON vanno nell'abstract ma nelle affermazioni 'missing'.
 Puoi proporre relazioni per il Knowledge Graph SOLO tra entità elencate, nel campo
 "proposed_relations": [{"source": "nome entità", "target": "nome entità", "relation_type": "caused|influenced|contemporary_of|related_to|financed|involved_in|replaced|preceded", "evidence": ["E1"], "rationale": "..."}].\n""" + CLAIM_FORMAT,
 }
