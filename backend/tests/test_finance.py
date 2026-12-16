@@ -46,6 +46,7 @@ def test_parse_period():
     ("NY.GDP.MKTP.KD.ZG", "inflation", "gdp"),
     ("FP.CPI.TOTL.ZG", "gdp", "inflation"),
     ("SL.UEM.TOTL.ZS", "other", "unemployment"),
+    ("NY.GDP.DEFL.KD.ZG", "gdp", "inflation"),
 ])
 def test_world_bank_indicator_controls_known_category(indicator, given, expected):
     parsed = SeriesImportIn(connector="world-bank", indicator=indicator, country="ITA", category=given)

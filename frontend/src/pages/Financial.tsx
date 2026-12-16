@@ -27,6 +27,7 @@ const pct = (v: unknown) => (typeof v === 'number' ? `${formatNumber(v * 100, 4)
 
 function inferredWorldBankCategory(indicator: string): string | undefined {
   const code = indicator.trim().toUpperCase();
+  if (code.startsWith('NY.GDP.DEFL.')) return 'inflation'; // deflatore del PIL
   if (code.startsWith('NY.GDP.')) return 'gdp';
   if (code.startsWith('FP.CPI.')) return 'inflation';
   if (code.startsWith('SL.UEM.')) return 'unemployment';

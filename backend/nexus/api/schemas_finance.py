@@ -18,6 +18,8 @@ Frequency = Literal["D", "W", "M", "Q", "A"]
 def world_bank_category(indicator: str | None) -> SeriesCategory | None:
     """Inferisce solo famiglie WDI note; gli altri indicatori restano classificabili dall'utente."""
     code = (indicator or "").strip().upper()
+    if code.startswith("NY.GDP.DEFL."):  # deflatore del PIL: misura di inflazione, non di PIL
+        return "inflation"
     if code.startswith("NY.GDP."):
         return "gdp"
     if code.startswith("FP.CPI.") or code in {"FP.CPI.TOTL", "FP.CPI.TOTL.ZG"}:
