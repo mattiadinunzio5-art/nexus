@@ -17,6 +17,9 @@ from ..research.answer import coverage
 
 VALID_TYPES = {"documented_fact", "interpretation", "hypothesis", "estimate", "missing"}
 MIN_FACT_COVERAGE = 0.35
+# Fatto in italiano su una fonte in un'altra lingua (es. il discorso di Marshall in inglese): una parafrasi fedele
+# condivide poche parole con la fonte, quindi la soglia lessicale è più bassa e il giudizio resta al verificatore AI.
+MIN_FACT_COVERAGE_CROSSLANG = 0.2
 
 
 class ParseError(ValueError):
@@ -87,7 +90,7 @@ def validate_claims(raw: object, evidence: dict[str, dict]) -> tuple[list[dict],
                 ctype = "hypothesis"
                 note = "Declassata: presentata come fatto ma senza evidenze valide. " + note
                 issues.append(f"Affermazione {i}: 'fatto' senza evidenze → ipotesi.")
-            elif cov < MIN_FACT_COVERAGE:
+            elif cov < (MIN_FACT_COVERAGE_CROSSLANG if _other_language(text, [evidence[e]["text"] for e in valid]) else MIN_FACT_COVERAGE):
                 ctype = "interpretation"
                 note = "Declassata: il testo non corrisponde abbastanza alle evidenze citate. " + note
                 issues.append(f"Affermazione {i}: 'fatto' poco aderente alle evidenze → interpretazione.")
@@ -96,3 +99,10 @@ def validate_claims(raw: object, evidence: dict[str, dict]) -> tuple[list[dict],
         out.append({"type": ctype, "text": text, "evidence": valid, "support": _support(cov) if valid else "none",
                     "coverage": round(cov, 2), "note": note.strip()})
     return out, issues
+
+
+def _other_language(claim: str, sources: list[str]) -> bool:
+    """Affermazione italiana e fonti citate tutte in inglese."""
+    from .completeness import is_english
+
+    return bool(sources) and not is_english(claim) and all(is_english(t[:2000]) for t in sources)

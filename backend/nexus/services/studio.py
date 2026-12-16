@@ -1041,6 +1041,12 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
     return r
 
 
+def _it_num(v: float) -> str:
+    """Numero in formato italiano, senza notazione scientifica: 36220 → «36.220», 41.6 → «41,6»."""
+    s = f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.2f}".rstrip("0").rstrip(".")
+    return s.replace(",", "\x00").replace(".", ",").replace("\x00", ".")
+
+
 def _run_figures(db: Session, user: User, run, settings) -> tuple[dict, str]:
     """Grafico delle serie raccolte, tabella dei loro dati principali e una simulazione dell'Economic Laboratory."""
     from . import finance
@@ -1067,17 +1073,23 @@ def _run_figures(db: Session, user: User, run, settings) -> tuple[dict, str]:
                      "caption": "Le serie raccolte dalla ricerca" + (f" nella finestra della domanda ({lo}–{hi})" if lo else "")
                                 + ", ciascuna con la sua fonte"}]
     rows = []
+    in_window = False
     for x in series:
         obs = sorted((o for o in x.observations if o.value is not None), key=lambda o: o.date)
+        if window:  # la tabella riguarda gli anni della domanda, non l'intera serie (es. dall'anno 1 al 2022)
+            inside = [o for o in obs if lo <= int(str(o.date)[:4]) <= hi]
+            if inside:
+                obs, in_window = inside, True
         if not obs:
             continue
         first, last = obs[0], obs[-1]
-        hi = max(obs, key=lambda o: o.value)
+        peak = max(obs, key=lambda o: o.value)
         y = lambda o: str(o.date)[:4]  # noqa: E731
-        rows.append([x.name[:100], f"{y(first)}: {first.value:,.4g}", f"{y(last)}: {last.value:,.4g}", f"{y(hi)}: {hi.value:,.4g}",
-                     (x.unit or "")[:60]])
+        rows.append([x.name[:100], f"{y(first)}: {_it_num(first.value)}", f"{y(last)}: {_it_num(last.value)}",
+                     f"{y(peak)}: {_it_num(peak.value)}", (x.unit or "")[:60]])
     if rows:
-        analysis.append({"type": "table", "caption": "Dati principali delle serie (primo, ultimo e massimo valore)",
+        analysis.append({"type": "table", "caption": "Dati principali delle serie (primo, ultimo e massimo valore"
+                                                    + (f" nella finestra della domanda, {lo}–{hi})" if in_window else ")"),
                          "columns": ["Serie", "Primo valore", "Ultimo valore", "Massimo", "Unità"], "rows": rows,
                          "source_note": "; ".join(dict.fromkeys(x.source_label for x in series if x.source_label))[:600]})
     out = {"analysis": analysis}

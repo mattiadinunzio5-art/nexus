@@ -474,6 +474,7 @@ def check_figures(claims: list[dict], evidence: list[dict], removed: list[str] |
         problems = []
         cfigs = _figures(text)
         cpos = [p for _, p in cfigs]
+        claim_years = set(re.findall(r"\b(1[5-9]\d\d|20[0-4]\d)\b", text))
         semantic = [i for v, pos in cfigs[:6] for i in sem.internal_issues(text, pos, cpos, fmt_num(v))]
         for v, pos in (cfigs[:6] if cited else []):
             near_c = text[max(0, pos - 50):pos + 50]
@@ -499,6 +500,13 @@ def check_figures(claims: list[dict], evidence: list[dict], removed: list[str] |
                             found = True
                     if any(abs(x - v) <= max(abs(x) * 0.006, 0.051) for _, x in vals if x is not None):
                         found = True
+                    years = [str(d)[:4] for d, _ in vals]
+                    if claim_years and not (month and len(month) == 7) and years and len(set(years)) == len(years):  # serie annuale
+                        hit_years = [str(d)[:4] for d, x in vals if x is not None and abs(x - v) <= max(abs(x) * 0.006, 0.051)]
+                        if hit_years and not set(hit_years) & claim_years:
+                            # Es. «11090» nel 1951 quando 11.088 è il valore del 1949: la cifra esiste, ma per un altro anno.
+                            problems.append(f"{fmt_num(v)} è il valore del {hit_years[0]} in «{e.get('label', 'serie')}», "
+                                            f"anno non citato nella frase ({', '.join(sorted(claim_years))})")
                     for f in re.findall(r"-?\d+(?:\.\d+)?", e.get("text", "")):
                         if abs(float(f) - v) <= max(abs(v) * 0.006, 0.051):
                             found = True
@@ -1214,7 +1222,7 @@ class Runner:
             try:
                 claims_all = json.dumps({k: v for k, v in analyses.items()}, ensure_ascii=False)
                 data, res = self.ai("skeptic", lambda k: f"Domanda: {self.run.question}\n\nAffermazioni degli agenti (JSON):\n{claims_all[:int(10000 * k)]}\n\n"
-                                                         f"Controlli automatici già rilevati: {checks}\n\nEvidenze (abbreviate):\n"
+                                                         f"Controlli automatici già rilevati: {str(checks)[:int(3000 * k)]}\n\nEvidenze (abbreviate):\n"
                                                          f"{self.evidence_block(evidence, chars=int(COMPACT_CHARS * k), series_values=k == 1)}")
                 claims, issues = guard.validate_claims(data.get("claims"), {e["id"]: e for e in evidence})
                 self.step("skeptic", status="executed", executor="ai", summary=str(data.get("notes", ""))[:1000] or f"{len(claims)} obiezioni",
@@ -1310,6 +1318,7 @@ class Runner:
             misattributed = cp.flag_misattribution(claims, evidence)
             key_added = cp.add_primary_key_facts(claims, evidence, self.run.question)
             contradicted += cp.drop_false_series_gaps(claims, evidence)
+            contradicted += cp.flag_false_gaps(claims, evidence)
             gap_added += cp.add_evidence_gaps(claims, evidence)
             fix_italian(claims)
             cp.apply_glossary(claims)
@@ -1372,8 +1381,12 @@ class Runner:
             def prompt(k: float, batch=batch) -> str:
                 parts = []
                 for n, c in enumerate(batch, start=1):
-                    srcs = "\n".join(wrap_untrusted(i, ev[i]["label"] + (f" [{cc}]" if (cc := cp.source_country(ev[i])) else ""), _excerpt(ev[i]["text"], c["text"], int(900 * k)))
-                                     for i in c.get("evidence", [])[:3] if i in ev)
+                    # Tutte le evidenze citate (fino a 6): con le sole prime 3 una serie citata per quarta (es. la Germania)
+                    # restava fuori e il verificatore concludeva che la fonte non esisteva.
+                    cited = [i for i in c.get("evidence", []) if i in ev][:6]
+                    size = int(900 * k * (3 / max(3, len(cited))))
+                    srcs = "\n".join(wrap_untrusted(i, ev[i]["label"] + (f" [{cc}]" if (cc := cp.source_country(ev[i])) else ""), _excerpt(ev[i]["text"], c["text"], size))
+                                     for i in cited)
                     parts.append(f"{n}. {c['text']}\n{srcs}")
                 return "Affermazioni da verificare:\n\n" + "\n\n".join(parts)
             try:
