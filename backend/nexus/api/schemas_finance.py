@@ -15,6 +15,18 @@ SeriesCategory = Literal["stocks", "indices", "bonds", "commodities", "precious_
 Frequency = Literal["D", "W", "M", "Q", "A"]
 
 
+def world_bank_category(indicator: str | None) -> SeriesCategory | None:
+    """Inferisce solo famiglie WDI note; gli altri indicatori restano classificabili dall'utente."""
+    code = (indicator or "").strip().upper()
+    if code.startswith("NY.GDP."):
+        return "gdp"
+    if code.startswith("FP.CPI.") or code in {"FP.CPI.TOTL", "FP.CPI.TOTL.ZG"}:
+        return "inflation"
+    if code.startswith("SL.UEM."):
+        return "unemployment"
+    return None
+
+
 class SeriesImportIn(BaseModel):
     connector: Literal["world-bank", "fred", "owid", "eurostat", "ecb", "istat"]
     category: SeriesCategory = "other"
@@ -34,6 +46,10 @@ class SeriesImportIn(BaseModel):
         missing = [f for f in need[self.connector] if not getattr(self, f)]
         if missing:
             raise ValueError(f"Campi obbligatori per {self.connector}: {', '.join(missing)}")
+        if self.connector == "world-bank":
+            inferred = world_bank_category(self.indicator)
+            if inferred is not None:
+                self.category = inferred
         return self
 
 

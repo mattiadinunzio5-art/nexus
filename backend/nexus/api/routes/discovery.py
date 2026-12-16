@@ -64,8 +64,8 @@ class ForesightIn(BaseModel):
 
 
 @router.get("/overview", summary="Panoramica di Discovery Intelligence")
-def overview(db: DB, user: CurrentUser) -> dict:
-    return svc.overview(db, user)
+def overview(db: DB, user: CurrentUser, project_id: int | None = None) -> dict:
+    return svc.overview(db, user, project_id)
 
 
 @router.post("/sessions", status_code=status.HTTP_201_CREATED, summary="Avvia una sessione (guidata o autonoma), eseguita in background con limiti")
@@ -76,8 +76,8 @@ def create_session(data: SessionIn, request: Request, background: BackgroundTask
 
 
 @router.get("/sessions")
-def list_sessions(db: DB, user: CurrentUser, origin: Origin = "mine") -> list[dict]:
-    return [svc.with_flag(db, svc.session_out(s), s) for s in svc.list_sessions(db, user, origin=origin)]
+def list_sessions(db: DB, user: CurrentUser, origin: Origin = "mine", project_id: int | None = None) -> list[dict]:
+    return [svc.with_flag(db, svc.session_out(s), s) for s in svc.list_sessions(db, user, origin=origin, project_id=project_id)]
 
 
 @router.get("/sessions/{sid}")
