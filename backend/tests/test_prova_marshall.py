@@ -211,3 +211,89 @@ def test_ai_gap_checker_drops_contradicted_gaps_and_keeps_confirmed_ones():
     assert r.verify_gaps(claims, ev) == (1, 0)
     assert [c["text"][:20] for c in claims] == ["Mancano i verbali de", "Il Piano durò dal 19"]
     assert claims[0].get("gap_checked") and "5.3 billion" in prompts_seen[0] and "E1" in r.gap_notes[0]
+
+
+# --- Prova finale del 16/12 (War Room 41, rapporto 15): i casi reali ---------------------------------------------------
+
+HARRIMAN = ("Con le fonti accessibili (E7, E8, E15) si può ricostruire che il Comitato Harriman del novembre 1947 esprimeva "
+            "preoccupazioni sul possibile ridotto tenore di vita europeo, sull'insufficienza delle importazioni di grano e "
+            "sull'incertezza della produzione agricola, ma non fornisce dati concreti sul Piano Marshall né sui finanziamenti effettivi.")
+MARSHALL_TV = ("George C. Marshall propose nel discorso di Harvard del 5 giugno 1947 che l'iniziativa per la ripresa economica europea "
+               "dovesse partire dall'Europa stessa attraverso un programma congiunto concordato tra le nazioni europee, stabilendo che "
+               "il governo degli Stati Uniti avrebbe fornito un aiuto amichevole nella stesura del programma e un successivo supporto.")
+MARSHALL_FACT = ("Nel discorso del 5 giugno 1947 all'Università di Harvard, George C. Marshall affermò che l'iniziativa per la ripresa "
+                 "economica europea doveva provenire dall'Europa stessa, stabilendo che i paesi europei avrebbero dovuto raggiungere un "
+                 "accordo sui requisiti della situazione e sui contributi che essi stessi avrebbero offerto, mentre il governo degli Stati "
+                 "Uniti avrebbe fornito un aiuto amichevole nella stesura di un programma europeo e un successivo supporto.")
+TABLE_EN = ("Tra il 3 aprile 1948 e il 30 giugno 1952, i paesi beneficiari ricevettero i seguenti importi in milioni di dollari correnti: "
+            "Austria 677,8; Belgium/Luxembourg 559,3; Denmark 273,0; France 2.713,6; Greece 706,7; Iceland 29,3; Italy 1.508,8.")
+TABLE_IT = ("Tra il 3 aprile 1948 e il 30 giugno 1952, i paesi beneficiari del Programma di Recupero Europeo ricevettero: Austria 677,8 "
+            "milioni; Belgio-Lussemburgo 559,3 milioni; Danimarca 273,0 milioni; Francia 2.713,6 milioni; Grecia 706,7 milioni; Italia 1.508,8 milioni.")
+
+
+def test_hybrid_claim_is_split_into_fact_and_gap():
+    claims = [{"type": "interpretation", "evidence": ["E7"], "text": HARRIMAN}]
+    assert cp.split_absence(claims) == 1
+    assert claims[0]["text"].startswith("Il Comitato Harriman") and not cp.is_absence(claims[0]["text"])
+    assert claims[1]["type"] == "missing" and "non fornisce dati" in claims[1]["text"].lower()
+
+
+def test_real_duplicates_collapse_to_one_prudent_italian_copy():
+    from nexus.services.studio import one_class
+
+    claims = [{"type": "to_verify", "text": MARSHALL_TV}, {"type": "documented_fact", "text": MARSHALL_FACT},
+              {"type": "to_verify", "text": TABLE_EN}, {"type": "to_verify", "text": TABLE_IT}]
+    assert one_class(claims) == 2
+    assert [c["text"][:25] for c in claims] == [MARSHALL_TV[:25], TABLE_IT[:25]]
+
+
+def test_roman_numeral_title_is_not_turned_into_article():
+    from nexus.agents.workflow import fix_italian
+
+    c = [{"text": "Il Congresso approvò il Foreign Assistance Act of 1948, il cui Titolo I stabilì l'Economic Cooperation Act of 1948."}]
+    fix_italian(c)
+    assert "Titolo I stabilì" in c[0]["text"]
+
+
+def test_ai_writer_cannot_put_gaps_in_the_analysis_even_if_the_question_asks_what_is_missing(client, monkeypatch):
+    """La domanda finiva con «che cosa manca?» e il controllo della stesura la usava come testo di partenza: la stesura
+    poteva elencare lacune nell'Analisi. Ora le frasi di lacuna escono dalla stesura e i quattro criteri restano rispettati."""
+    from types import SimpleNamespace
+
+    from nexus.models import ResearchRun, User
+    from nexus.services import ai, studio
+
+    class Writer:
+        provider, model = "fake", "fake"
+
+        def complete(self, system, user, max_tokens=4000):
+            if "REVISORE" in system:  # la revisione dell'italiano restituisce il testo com'è
+                return SimpleNamespace(text=user.split("Testo da correggere:\n", 1)[1])
+            src = user.split("Testo:\n", 1)[1]
+            body = re.sub(r"\[[A-Z][a-z ]+\] ", "", src)  # la prosa riprende le affermazioni senza le etichette
+            return SimpleNamespace(text=body + " Mancano inoltre le informazioni sul PIL pro capite di Italia e Francia. "
+                                               "Le fonti accessibili documentano esclusivamente i punti menzionati.")
+
+    import re
+
+    monkeypatch.setattr(ai, "client_for", lambda *a, **k: Writer())
+    db = client.app.state.database.session_factory()
+    user = db.query(User).order_by(User.id).first()
+    harriman = {"type": "interpretation", "evidence": [], "text": "Il Comitato Harriman del novembre 1947 esprimeva preoccupazioni sul "
+                                                                   "ridotto tenore di vita europeo e sull'insufficienza delle importazioni di grano.",
+                "stage": "1947 — Rapporto Harriman"}
+    run = ResearchRun(owner_id=user.id, mode="ai", status="approved", evidence=[], plan={},
+                      question="Piano Marshall: quali importi e come variò il PIL? Che cosa si può ricostruire e che cosa manca?",
+                      result={"claims": [harriman, {"type": "to_verify", "evidence": [], "text": MARSHALL_TV, "note": "da controllare"},
+                                         {"type": "documented_fact", "evidence": [], "text": MARSHALL_FACT}],
+                              "abstract": "Il Comitato Harriman esprimeva preoccupazioni sul tenore di vita europeo.", "limitations": []})
+    db.add(run)
+    db.commit()
+    rep = studio.from_research_run(db, user, run.id, settings=client.app.state.settings)
+    body = {s.key: s.body for s in rep.sections}
+    assert "Mancano" not in body["analysis"] and "esclusivamente" not in body["analysis"]
+    assert MARSHALL_FACT[:40] not in body["analysis"] + body["conclusions"]  # doppione del «da verificare» nei Limiti
+    chk = {c.key: c for c in studio.check(db, user, rep.id).checklist}
+    for key in ("criteria_figures", "criteria_gaps", "criteria_one_class", "criteria_meta"):
+        assert chk[key].ok, (key, chk[key].detail)
+    db.close()

@@ -208,16 +208,65 @@ _NEG_STATE = re.compile(r"\bnon (?:sono|è|risulta|risultano|vengono|viene) (?:\
                         r"indicat|document|specificat|quantificat|precisat)", re.I)
 
 
+# «(il rapporto) non fornisce dati», «non riportano cifre»: verbo al presente (un fatto storico è al passato: «il governo
+# non fornì dati») seguito da un oggetto che è un'informazione.
+_NEG_INFO = re.compile(r"\bnon (?:\w+ ){0,2}?(?:fornisc\w*|riporta(?:no)?|contien\w*|conten\w*|offr\w*|indica(?:no)?|"
+                       r"specifica(?:no)?|precisa(?:no)?|dettaglia(?:no)?|quantifica(?:no)?|documenta(?:no)?|presenta(?:no)?)\s+"
+                       r"(?:\w+ ){0,3}?(?:dat[io]|informazion\w*|cifre|dettagli|element\w*|import\w*|valori|notizi\w*|riferiment\w*)\b", re.I)
+# «le fonti documentano esclusivamente…», «è possibile ricostruire solamente…»: dire che cosa le fonti coprono SOLTANTO
+# è un modo di dichiarare che il resto manca.
+_ONLY = re.compile(r"\b(?:solamente|soltanto|esclusivamente|unicamente|solo)\b", re.I)
+_RECONSTRUCT = re.compile(r"\b(?:è possibile|si può|si possono|consentono di|permettono di) (?:\w+ ){0,2}?ricostruire\b", re.I)
+
+
 def is_absence(text: str) -> bool:
     """La frase dichiara che un dato non c'è («le fonti a disposizione non forniscono alcuna informazione», «le evidenze
-    non consentono di verificare gli importi», «tali dati restano mancanti»)."""
+    non consentono di verificare gli importi», «tali dati restano mancanti», «le fonti documentano esclusivamente…»)."""
     t = text or ""
-    if _ABSENT_WORD.search(t) or _NEG_STATE.search(t):
+    if _ABSENT_WORD.search(t) or _NEG_STATE.search(t) or _NEG_INFO.search(t):
         return True
-    for m in _SOURCE_WORD.finditer(t):  # «le fonti … non forniscono», entro poche parole
-        if _NEG_REPORT.search(t[m.end():m.end() + 90]):
+    for m in _SOURCE_WORD.finditer(t):  # «le fonti … non forniscono», «le fonti … documentano esclusivamente», entro poche parole
+        window = t[m.end():m.end() + 90]
+        if _NEG_REPORT.search(window) or (_ONLY.search(window) and re.search(
+                r"\b(?:document|ricostru|emerg|consent|permett|riport|contien|conten|fornisc|riguard|copr|tratt)", window, re.I)):
             return True
-    return False
+    return bool(_RECONSTRUCT.search(t) and _ONLY.search(t))
+
+
+_BUT = re.compile(r"(?:,|;)\s+(?:ma|tuttavia|però|mentre)\s+|\.\s+(?:Tuttavia|Però|Ma)\b,?\s*")
+
+
+def split_absence(claims: list[dict]) -> int:
+    """«Il Comitato Harriman esprimeva preoccupazioni sul grano, ma non fornisce dati sui finanziamenti»: il fatto resta
+    nell'analisi, la parte che dichiara l'assenza diventa una lacuna a sé (che poi viene controllata su tutte le fonti).
+    Senza la divisione l'intera frase finiva nei Limiti e il fatto si perdeva, oppure la lacuna restava nell'analisi."""
+    out, n = [], 0
+    for c in claims:
+        t = c.get("text", "")
+        m = _BUT.search(t) if c.get("type") not in ("missing",) and is_absence(t) else None
+        if m:
+            left, right = t[:m.start()].strip(), t[m.end():].strip()
+            if len(left) > 30 and not is_absence(left) and is_absence(right):
+                left = re.sub(r"^Con le fonti (?:\w+ ){0,3}?(?:\([^)]*\) )?si (?:può|possono) ricostruire che\s+", "", left, flags=re.I)
+                out.append({**c, "text": left[:1].upper() + left[1:].rstrip(".,;") + "."})
+                gap = right[:1].upper() + right[1:]
+                if re.match(r"(?i)non\b", right) and c.get("stage"):  # il soggetto era il documento della tappa
+                    gap = f"«{str(c['stage'])[:90]}» {right}"
+                out.append({"type": "missing", "text": gap, "evidence": [], "stage": c.get("stage"),
+                            "note": "Parte di un'affermazione che dichiarava un dato assente: separata e controllata su tutte le fonti."})
+                n += 1
+                continue
+        out.append(c)
+    claims[:] = out
+    return n
+
+
+_INTERNAL = re.compile(r"\s*\[fonte (?:primaria|secondaria)\]|\s*\((?:E\d+(?:,\s*)?)+\)", re.I)
+
+
+def strip_internal_labels(t: str) -> str:
+    """Etichette interne del motore copiate nel testo: «[fonte primaria]», «(E7, E8, E15)»."""
+    return _INTERNAL.sub("", t)
 
 
 class _AbsenceMatcher:
@@ -338,7 +387,7 @@ def apply_glossary(claims: list[dict]) -> None:
             t = re.sub(rx, rep, t)
         t = re.sub(r"\b([Ll])a il\b", "il", t)
         t = italian_decimals(t)
-        t = strip_meta_lead(t)
+        t = strip_meta_lead(strip_internal_labels(t))
         if _US_CONTEXT.search(t):  # il legislativo degli Stati Uniti è il Congresso, non il Parlamento
             t = re.sub(r"\b(il|del|al|dal|nel|sul|Il|Del|Al|Dal|Nel|Sul) Parlamento\b", r"\1 Congresso", t)
         c["text"] = t
