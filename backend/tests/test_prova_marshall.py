@@ -363,3 +363,18 @@ def test_series_figures_are_not_cited_with_a_law_that_does_not_contain_them():
           "E17": {"kind": "series", "stats": {"window": {"values": [["1947", 3883.0], ["1952", 7257.0]]}}}}
     c = [{"type": "documented_fact", "evidence": ["E2", "E17"], "text": "In Germania il PIL pro capite passò da 3.883 a 7.257 (+86,9%)."}]
     assert _cite_where_figures_are(c, ev) == 1 and c[0]["evidence"] == ["E17"]
+
+
+# --- War Room 44: numeri all'inglese al momento del controllo -----------------------------------------------------------
+
+def test_series_fact_with_english_number_format_is_not_declassed():
+    """L'AI scrive «4,498» e «+41.6%»; il formato italiano arriva dopo. Il controllo vale con entrambe le letture."""
+    from nexus.agents.guard import validate_claims
+
+    ev = {"E19": {"kind": "series", "text": "GDP per capita — Italy",
+                  "stats": {"window": {"values": [["1947", 4498], ["1952", 6371]]}}}}
+    ok, _ = validate_claims([{"type": "documented_fact", "evidence": ["E19"],
+                              "text": "In Italia il PIL pro capite passò da 4,498 nel 1947 a 6,371 nel 1952 (+41.6%)."}], ev)
+    bad, _ = validate_claims([{"type": "documented_fact", "evidence": ["E19"],
+                               "text": "In Italia il PIL pro capite passò da 4,498 nel 1947 a 6,371 nel 1952 (+45.0%)."}], ev)
+    assert ok[0]["type"] == "documented_fact" and bad[0]["type"] == "interpretation"

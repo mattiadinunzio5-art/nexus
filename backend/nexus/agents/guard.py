@@ -120,14 +120,40 @@ def _series_figures_match(claim: str, cited: list[dict]) -> bool:
     series = [e for e in cited if e.get("kind") == "series"]
     if not series:
         return False
-    vals = [x for e in series for _, x in ((e.get("stats") or {}).get("window") or {}).get("values") or [] if x is not None]
+    vals = [float(x) for e in series for _, x in ((e.get("stats") or {}).get("window") or {}).get("values") or [] if x is not None]
     vals += [w for e in series for w, _ in _figures(e.get("text", ""))]
-    figs = [(v, pos) for v, pos in _figures(claim) if not 1800 <= v <= 2100]
-    if len(figs) < 2 or not vals:
+    if not vals:
         return False
-    plain = [v for v, pos in figs if "%" not in claim[pos:pos + 12]]
-    if not plain or not all(any(abs(w - v) <= max(abs(v) * 0.001, 0.0001) for w in vals) for v in plain):
+    # Qui la frase è ancora come l'ha scritta l'AI, spesso con i numeri all'inglese («4,498», «+41.6%»): la conversione
+    # in formato italiano arriva dopo. Ogni numero vale con entrambe le letture (separatore delle migliaia o decimale).
+    nums = [(m.group(0), m.start()) for m in re.finditer(r"\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?", claim)]
+    plain, pct = [], []
+    for tok, pos in nums:
+        cands = _readings(tok)
+        if all(c == int(c) and 1800 <= c <= 2100 for c in cands):
+            continue  # anni
+        (pct if "%" in claim[pos + len(tok):pos + len(tok) + 3] else plain).append(cands)
+    if len(plain) < 2:
         return False
-    pct = [(v, pos) for v, pos in figs if "%" in claim[pos:pos + 12]]
-    return not pct or _derived_only({"reason": "%"}, {"text": claim, "evidence": ["S"]},
-                                    {"S": {"text": " ".join(str(x) for x in vals)}})
+    close = lambda v, w: abs(w - v) <= max(abs(v) * 0.001, 0.0001)  # noqa: E731
+    if not all(any(close(v, w) for v in cands for w in vals) for cands in plain):
+        return False
+    return all(any(abs((b - a) / abs(a) * 100 - v) <= 0.15 for v in cands for a in vals for b in vals if a and a != b)
+               for cands in pct)
+
+
+def _readings(tok: str) -> set[float]:
+    """Le letture possibili di un numero scritto in italiano o in inglese: «4,498» = 4498 o 4,498; «41.6» = 41,6 o 416."""
+    out = set()
+    if "," in tok and "." in tok:  # l'ultimo separatore è quello dei decimali
+        dec = "," if tok.rfind(",") > tok.rfind(".") else "."
+        th = "." if dec == "," else ","
+        out.add(float(tok.replace(th, "").replace(dec, ".")))
+        return out
+    for sep in (",", "."):
+        if sep in tok:
+            out.add(float(tok.replace(sep, "")))  # separatore delle migliaia
+            if tok.count(sep) == 1:
+                out.add(float(tok.replace(sep, ".")))  # separatore decimale
+            return out
+    return {float(tok)}
