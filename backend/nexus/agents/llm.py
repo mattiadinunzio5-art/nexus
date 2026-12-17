@@ -8,6 +8,7 @@ arresto: la piattaforma registra tutto nel run degli agenti.
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -21,10 +22,30 @@ _FALLBACK_MODELS = {"claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "cla
 class ProviderError(Exception):
     """Errore del provider, con messaggio comprensibile e indicazione se ritentabile."""
 
-    def __init__(self, message: str, retryable: bool = False, retry_after: float | None = None):
+    def __init__(self, message: str, retryable: bool = False, retry_after: float | None = None, too_long: bool = False):
         super().__init__(message)
         self.retryable = retryable
         self.retry_after = retry_after  # secondi suggeriti dal fornitore prima di riprovare (limite di richieste)
+        self.too_long = too_long or "HTTP 413" in message  # richiesta oltre il limite: va ripetuta con meno testo
+
+
+TOO_LONG = "Testo troppo lungo per il fornitore AI (HTTP 413): va diviso in parti più piccole."
+MIN_OUTPUT_TOKENS = 1000  # sotto questo spazio per la risposta (i modelli che «ragionano» ne consumano) non vale la pena chiedere
+
+
+def is_too_long(exc: BaseException) -> bool:
+    return bool(getattr(exc, "too_long", False)) or "HTTP 413" in str(exc)
+
+
+def estimate_tokens(text: str) -> int:
+    """Stima prudente dei token di un testo (circa 3 caratteri per token, tag e numeri compresi)."""
+    return len(text or "") // 3 + 1
+
+
+def _request_limit(body: str) -> tuple[int, int] | None:
+    """Dal messaggio di errore 413 del fornitore («Limit 8000, Requested 9234»): (limite per richiesta, token chiesti)."""
+    m = re.search(r"Limit\W{0,3}(\d{3,7})\W{1,3}Requested\W{0,3}(\d{3,7})", body or "", re.I)
+    return (int(m.group(1)), int(m.group(2))) if m else None
 
 
 @dataclass
@@ -98,10 +119,24 @@ class OpenAICompatibleClient(LLMClient):
     MAX_TOTAL_WAIT_S = 30.0
     sleep = staticmethod(time.sleep)
 
+    request_limit: int | None = None  # token per richiesta (domanda + risposta) del fornitore, imparato dal primo 413
+
+    def _room(self, est: int) -> int | None:
+        return None if not self.request_limit else self.request_limit - est - 100
+
     def complete(self, system: str, user: str, max_tokens: int = 4000) -> LLMResult:
         t0 = time.perf_counter()
         waited, notes, tokens = 0.0, [], max_tokens
+        est = estimate_tokens(system) + estimate_tokens(user)
+        cut_at = 0  # token con cui la risposta è già arrivata tagliata
         for attempt in range(1, self.MAX_ATTEMPTS + 1):
+            # Il fornitore conta nel limite della richiesta anche i token chiesti per la risposta: se il limite è noto,
+            # la risposta si riduce a ciò che ci sta, e se non ci sta nemmeno il minimo si chiede di dividere il testo.
+            room = self._room(est)
+            if room is not None:
+                if room < MIN_OUTPUT_TOKENS or room <= cut_at:
+                    raise ProviderError(TOO_LONG, too_long=True)
+                tokens = min(tokens, room)
             try:
                 r = self.http.post(
                     f"{self.base_url}/chat/completions", headers=self.headers,
@@ -117,7 +152,16 @@ class OpenAICompatibleClient(LLMClient):
             if r.status_code in (401, 403):
                 raise ProviderError("Chiave AI rifiutata dal fornitore: controllala o creane una nuova, poi aggiornala in Sistema → Credenziali.")
             if r.status_code == 413:
-                raise ProviderError("Testo troppo lungo per il fornitore AI (HTTP 413): va diviso in parti più piccole.", retryable=False)
+                lim = _request_limit(r.text)
+                if lim and attempt < self.MAX_ATTEMPTS:
+                    self.request_limit = lim[0]
+                    est = max(est, lim[1] - tokens)  # i token della domanda contati dal fornitore
+                    room = self._room(est)
+                    if room is not None and MIN_OUTPUT_TOKENS <= room < tokens and room > cut_at:
+                        notes.append(f"Risposta ridotta a {room} token: il fornitore accetta {lim[0]} token per richiesta.")
+                        tokens = room
+                        continue
+                raise ProviderError(TOO_LONG, retryable=False, too_long=True)
             if r.status_code == 429 or r.status_code >= 500:
                 wait = min(_retry_after(r.headers, attempt), self.MAX_WAIT_S)
                 if attempt < self.MAX_ATTEMPTS and waited + wait <= self.MAX_TOTAL_WAIT_S:
@@ -134,7 +178,13 @@ class OpenAICompatibleClient(LLMClient):
             choice = (d.get("choices") or [{}])[0]
             text = (choice.get("message") or {}).get("content") or ""
             if choice.get("finish_reason") == "length" and tokens < 16000 and attempt < self.MAX_ATTEMPTS:
-                tokens = min(tokens * 2, 16000)
+                cut_at = tokens
+                grown = min(tokens * 2, 16000)
+                room = self._room(est)
+                if room is not None and min(grown, room) <= tokens:
+                    # Più spazio per la risposta non c'è: con meno testo nella domanda la risposta ci sta.
+                    raise ProviderError(TOO_LONG + " La risposta non ci sta nel limite della richiesta.", too_long=True)
+                tokens = grown if room is None else min(grown, room)
                 notes.append(f"Risposta tagliata: richiesta di nuovo con {tokens} token.")
                 continue
             usage = d.get("usage") or {}

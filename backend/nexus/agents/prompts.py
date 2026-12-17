@@ -51,7 +51,9 @@ Non calcolare nuovi numeri a mano: se servono, dichiaralo come 'missing'.\n""" +
     "skeptic": BASE + """Ruolo: SKEPTIC. Esamina le affermazioni degli altri agenti: cerca contraddizioni, errori logici,
 salti causali, correlazioni scambiate per causalità, fonti deboli e prove contrarie nelle evidenze.
 Controlla in particolare: date e cifre prese solo da fonti secondarie, cifre in conflitto tra fonti, dati dichiarati
-mancanti che invece le evidenze contengono. Ogni critica è un'affermazione di tipo interpretation o hypothesis che cita le
+mancanti che invece le evidenze contengono. Per ogni cifra controlla a che cosa si riferisce nella fonte (titolo della tabella,
+frase che la introduce, unità million/billion): se l'affermazione la attribuisce a un altro programma, fondo, scopo o
+beneficiario, segnalalo citando l'evidenza. Ogni critica è un'affermazione di tipo interpretation o hypothesis che cita le
 evidenze pertinenti.\n""" + CLAIM_FORMAT,
     "verifier": BASE + """Ruolo: VERIFICATORE. Ricevi affermazioni numerate, ciascuna con il testo delle evidenze che cita.
 Per ognuna controlla parola per parola se le evidenze la sostengono ESATTAMENTE:
@@ -66,6 +68,12 @@ Per ognuna controlla parola per parola se le evidenze la sostengono ESATTAMENTE:
   campagna, non l'anno 1947). Se l'affermazione la attribuisce a un totale, a più voci o a un altro anno: «unsupported»;
 - una variazione percentuale calcolata correttamente da due valori presenti nella fonte è sostenuta anche se la fonte
   non la scrive;
+- a che cosa si riferisce la cifra: leggi il titolo della tabella (se c'è, è indicato dopo il testo) o la frase che la
+  introduce. Se l'affermazione attribuisce la cifra a un programma, un fondo, uno scopo o un beneficiario diverso (es. una
+  tabella delle spese per la difesa dei paesi NATO non sono contratti di un programma di acquisti; un aiuto al governo non
+  è un contratto; l'assistenza «alle altre Repubbliche americane» non è l'assistenza militare in generale): «unsupported»;
+- unità di misura: million = milioni, billion = miliardi, thousand = mila («$1,561 million» è «1.561 milioni», non
+  «1.561 miliardi»);
 - ambito e confronto: l'area, i paesi o il periodo a cui la fonte riferisce la cifra o la previsione (es. «dall'Europa
   orientale» non è «nei paesi CEEC»), e il termine di confronto («sotto le stime» non è «sotto il livello prebellico»);
   una condizione per ricevere un aiuto non è un obbligo «imposto»; un paese col nome della fonte («Germany» = Germania);

@@ -793,6 +793,20 @@ def link_article_sources(claims: list[dict], evidence: list[dict]) -> int:
     return added
 
 
+def claim_lines(groups: dict[str, list[dict]], limit: int) -> str:
+    """Le affermazioni degli agenti una per riga («[agente] tipo: testo [E1, E2]»), fino a `limit` caratteri: il JSON
+    completo (con supporto, copertura e note) occupava il doppio e, tagliato a metà, arrivava al modello spezzato."""
+    out, size, total = [], 0, sum(len(v) for v in groups.values() if isinstance(v, list))
+    for role, claims in groups.items():
+        for c in claims if isinstance(claims, list) else []:
+            line = f"- [{role}] {c.get('type', '')}: {str(c.get('text', ''))[:500]} [{', '.join(map(str, (c.get('evidence') or [])[:6]))}]"
+            if size + len(line) > limit:
+                return "\n".join(out + [f"(altre {total - len(out)} affermazioni non mostrate)"])
+            out.append(line)
+            size += len(line) + 1
+    return "\n".join(out)
+
+
 class StepLimitExceeded(Exception):
     pass
 
@@ -843,26 +857,36 @@ class Runner:
         self.db.commit()
         logger.info("Ricerca #%s, fase %s: %.0f MB", self.run.id, phase, rss)
 
+    SCALES = (1.0, 0.5, 0.25, 0.125)
+
     def ai(self, role: str, user_prompt, max_tokens: int = 4000) -> tuple[dict, llm.LLMResult]:
-        """`user_prompt` può essere una funzione della scala (1, 0.5, 0.25): se il fornitore risponde 413 (testo troppo
-        lungo per il piano gratuito) la richiesta si ripete con le evidenze abbreviate, invece di far fallire l'agente."""
+        """`user_prompt` può essere una funzione della scala (1, 0.5, 0.25, 0.125): se il fornitore risponde 413 (testo
+        troppo lungo per il piano gratuito), o se la risposta non ci sta nel limite della richiesta, la richiesta si
+        ripete con le evidenze abbreviate, invece di far fallire l'agente. Anche la seconda richiesta («solo JSON») usa la
+        scala ridotta: prima chiedeva di nuovo tutti i token e tornava il 413."""
         build = user_prompt if callable(user_prompt) else (lambda _k: user_prompt)
-        for k in (1.0, 0.5, 0.25, 0.125):
-            user_prompt = build(k)
+        prev = None
+        for k in self.SCALES:
+            prompt = build(k)
+            if prompt == prev:
+                continue  # stesso testo della scala precedente: ripeterlo non serve
+            prev = prompt
+            last = k == self.SCALES[-1] or build(k / 2) == prompt
+            # Il fornitore gratuito conta anche i token di risposta richiesti nel limite della richiesta: si riducono con il testo.
+            tokens = max(1500, int(max_tokens * k))
             try:
-                # Il fornitore gratuito conta anche i token di risposta richiesti nel limite della richiesta: si riducono con il testo.
-                res = self.client.complete(prompts.ROLES[role], user_prompt, max(1500, int(max_tokens * k)))  # type: ignore[union-attr]
-                break
+                res = self.client.complete(prompts.ROLES[role], prompt, tokens)  # type: ignore[union-attr]
+                try:
+                    return guard.parse_json(res.text), res
+                except guard.ParseError:
+                    res = self.client.complete(prompts.ROLES[role], prompt + "\n\nRispondi SOLO con un oggetto JSON completo e valido.",
+                                               tokens)  # type: ignore[union-attr]
+                    return guard.parse_json(res.text), res
             except llm.ProviderError as exc:
-                if "HTTP 413" in str(exc) and k > 0.125 and build(k / 2) != user_prompt:
+                if llm.is_too_long(exc) and not last:
                     continue
                 self._ai_error(role, exc)
-        try:
-            return guard.parse_json(res.text), res
-        except guard.ParseError:
-            res = self.client.complete(prompts.ROLES[role], user_prompt + "\n\nRispondi SOLO con un oggetto JSON completo e valido.",
-                                       max_tokens)  # type: ignore[union-attr]
-            return guard.parse_json(res.text), res
+        raise llm.ProviderError(llm.TOO_LONG, too_long=True)
 
     @staticmethod
     def _ai_error(role: str, exc: "llm.ProviderError"):
@@ -1135,6 +1159,27 @@ class Runner:
                 return e["text"]
         return "\n".join(wrap_untrusted(e["id"], head(e), body(e)) for e in evidence if not kinds or e["kind"] in kinds)
 
+    ANALYST_CHARS = 9000  # testo delle evidenze per richiesta di un analista: ~3.000 token, più la risposta, sotto gli 8.000
+
+    def batches(self, evidence: list[dict], chars: int) -> list[list[dict]]:
+        """Le evidenze in parti consecutive che stanno in ANALYST_CHARS (nell'ordine: i passaggi di un documento restano vicini)."""
+        out: list[list[dict]] = [[]]
+        size = 0
+        for e in evidence:
+            n = len(self.evidence_block([e], chars=chars)) + 1
+            if out[-1] and size + n > self.ANALYST_CHARS:
+                out.append([])
+                size = 0
+            out[-1].append(e)
+            size += n
+        return [b for b in out if b]
+
+    @staticmethod
+    def cited_evidence(evidence: list[dict], claims: list[dict]) -> list[dict]:
+        """Le evidenze citate dalle affermazioni (tutte, se nessuna è citata): controanalisi e sintesi giudicano quelle."""
+        ids = {i for c in claims for i in c.get("evidence") or []}
+        return [e for e in evidence if e["id"] in ids] or evidence
+
     @staticmethod
     def stages(evidence: list[dict]) -> list[dict]:
         """Tappe della ricerca: i passaggi raggruppati per documento, in ordine cronologico (anno nel titolo)."""
@@ -1207,16 +1252,32 @@ class Runner:
                     self.step(role, status="skipped", executor="none", summary="Nessuna evidenza pertinente per questo agente: non eseguito.")
                     results[role] = []
                     continue
-                try:
-                    base = 800 if role == "economist" else PASSAGE_CHARS
-                    data, res = self.ai(role, lambda k, rel=relevant, b=base: f"Domanda: {q}\n\nEvidenze:\n{self.evidence_block(rel, chars=int(b * k), series_values=k == 1)}")
-                    claims, issues = guard.validate_claims(data.get("claims"), {e["id"]: e for e in relevant})
-                    results[role] = claims
-                    self.step(role, status="executed", executor="ai", summary=str(data.get("notes", ""))[:1000] or f"{len(claims)} affermazioni",
-                              output={"claims": claims}, issues=issues, res=res)
-                except (llm.ProviderError, guard.ParseError) as exc:
-                    results[role] = []
-                    self.step(role, status="failed", executor="ai", summary="Agente non riuscito.", error=str(exc), t0=t0)
+                base = 800 if role == "economist" else PASSAGE_CHARS
+                # Le evidenze in parti di dimensione fissa: con molti documenti lunghi (prova MSA, 32 evidenze) una sola
+                # richiesta superava il limite del fornitore e l'agente falliva anche con le evidenze abbreviate.
+                parts = self.batches(relevant, base)
+                claims, issues, notes, errors, res = [], [], [], [], None
+                for n, part in enumerate(parts, start=1):
+                    label = f" (parte {n} di {len(parts)})" if len(parts) > 1 else ""
+                    try:
+                        data, res = self.ai(role, lambda k, rel=part, b=base, lab=label:
+                                            f"Domanda: {q}\n\nEvidenze{lab}:\n{self.evidence_block(rel, chars=int(b * k), series_values=k == 1)}")
+                    except (llm.ProviderError, guard.ParseError) as exc:
+                        errors.append(f"parte {n}: {exc}" if label else str(exc))
+                        continue
+                    got, iss = guard.validate_claims(data.get("claims"), {e["id"]: e for e in part})
+                    seen = {c["text"][:150] for c in claims}
+                    claims += [c for c in got if c["text"][:150] not in seen]
+                    issues += iss
+                    if data.get("notes"):
+                        notes.append(str(data["notes"]))
+                results[role] = claims
+                if errors and not claims and len(errors) == len(parts):
+                    self.step(role, status="failed", executor="ai", summary="Agente non riuscito.", error=" | ".join(errors)[:2000], t0=t0)
+                else:
+                    self.step(role, status="executed", executor="ai", res=res,
+                              summary=(" ".join(notes)[:1000] or f"{len(claims)} affermazioni") + (f" ({len(parts)} parti)" if len(parts) > 1 else ""),
+                              output={"claims": claims}, issues=issues + [f"Parte non riuscita: {e[:200]}" for e in errors])
                 continue
             # Modalità locale
             if role == "historian":
@@ -1232,7 +1293,33 @@ class Runner:
                 self.step(role, status="skipped", executor="none",
                           summary="Non eseguito: l'analisi economica interpretativa richiede un provider AI configurato.")
             results[role] = claims
+        if self.client and "coverage" not in results:
+            results["coverage"] = self._cover_missed(q, evidence, results)
         return results
+
+    def _cover_missed(self, q: str, evidence: list[dict], results: dict) -> list[dict]:
+        """Frasi delle fonti con importi sul tema della domanda che nessun agente ha riportato (nella prova MSA mancava
+        «two-thirds of the total of $450 million "regular" off-shore procurement contracts»): una richiesta in più le
+        trasforma in affermazioni, che entrano nel rapporto come quelle delle tappe."""
+        missed = cp.missed_key_sentences(evidence, q, [c for cl in results.values() if isinstance(cl, list) for c in cl])
+        if not missed:
+            return []
+        t0 = time.perf_counter()
+        ev = {e["id"]: e for e in evidence}
+        block = "\n".join(wrap_untrusted(i, ev[i]["label"], sent) for i, sent in missed)
+        try:
+            data, res = self.ai("stage", lambda k: f"Domanda: {q}\n\nTappa: dati delle fonti sul tema non ancora riportati\n\n"
+                                                   f"Evidenze della tappa:\n{block[:max(2000, int(len(block) * k))]}", max_tokens=3000)
+        except (llm.ProviderError, guard.ParseError) as exc:
+            self.step("historian", status="failed", executor="ai", summary="Dati chiave non riportati: richiesta non riuscita.",
+                      error=str(exc)[:500], t0=t0)
+            return []
+        claims, issues = guard.validate_claims(data.get("claims"), {i: ev[i] for i, _ in missed})
+        claims = [{**c, "stage": "Dati chiave delle fonti"} for c in claims if c.get("type") != "missing"]
+        self.step("historian", status="executed", executor="ai", res=res, issues=issues,
+                  summary=f"Dati chiave delle fonti non ancora riportati: {len(missed)} frasi, {len(claims)} affermazioni.",
+                  output={"claims": claims, "stage": "Dati chiave delle fonti"})
+        return claims
 
     def _local_historian(self, q: str, evidence: list[dict]) -> list[dict]:
         from ..research.answer import Passage
@@ -1274,10 +1361,11 @@ class Runner:
         checks = self._rule_checks(evidence, analyses)
         if self.client and any(analyses.values()):
             try:
-                claims_all = json.dumps({k: v for k, v in analyses.items()}, ensure_ascii=False)
-                data, res = self.ai("skeptic", lambda k: f"Domanda: {self.run.question}\n\nAffermazioni degli agenti (JSON):\n{claims_all[:int(10000 * k)]}\n\n"
-                                                         f"Controlli automatici già rilevati: {str(checks)[:int(3000 * k)]}\n\nEvidenze (abbreviate):\n"
-                                                         f"{self.evidence_block(evidence, chars=int(COMPACT_CHARS * k), series_values=k == 1)}")
+                cited = self.cited_evidence(evidence, [c for cl in analyses.values() for c in cl])
+                data, res = self.ai("skeptic", lambda k: f"Domanda: {self.run.question}\n\nAffermazioni degli agenti (una per riga: [agente] tipo: testo [evidenze]):\n"
+                                                         f"{claim_lines(analyses, int(10000 * k))}\n\n"
+                                                         f"Controlli automatici già rilevati: {str(checks)[:int(3000 * k)]}\n\nEvidenze citate (abbreviate):\n"
+                                                         f"{self.evidence_block(cited, chars=int(COMPACT_CHARS * k), series_values=k == 1)}")
                 claims, issues = guard.validate_claims(data.get("claims"), {e["id"]: e for e in evidence})
                 self.step("skeptic", status="executed", executor="ai", summary=str(data.get("notes", ""))[:1000] or f"{len(claims)} obiezioni",
                           output={"claims": claims, "rule_checks": checks}, issues=issues, res=res)
@@ -1321,11 +1409,16 @@ class Runner:
         if self.client and (any(analyses.values()) or skeptic_claims):
             entities = [e.name for e in self.db.scalars(select(Entity).where(Entity.owner_id == self.user.id).limit(200))]
             try:
-                payload = json.dumps({"analisi": analyses, "controanalisi": skeptic_claims, "controlli": checks}, ensure_ascii=False)
-                ents = json.dumps(entities, ensure_ascii=False)
-                data, res = self.ai("synthesizer", lambda k: f"Domanda: {self.run.question}\n\nRisultati (JSON):\n{payload[:int(14000 * k)]}\n\n"
-                                                             f"Entità del Knowledge Graph: {ents[:int(6000 * k)]}\n\n"
-                                                             f"Evidenze (abbreviate):\n{self.evidence_block(evidence, chars=int(COMPACT_CHARS * k), series_values=k == 1)}",
+                every = {**analyses, "controanalisi": skeptic_claims}
+                lines = claim_lines(every, 10 ** 9)
+                # Solo le entità nominate nella domanda o nelle affermazioni: l'elenco intero (200 nomi) pesava sulla richiesta.
+                low = (self.run.question + " " + lines).lower()
+                ents = json.dumps([n for n in entities if n and n.lower() in low][:40], ensure_ascii=False)
+                cited = self.cited_evidence(evidence, [c for cl in every.values() for c in cl])
+                data, res = self.ai("synthesizer", lambda k: f"Domanda: {self.run.question}\n\nRisultati (una affermazione per riga: [agente] tipo: testo [evidenze]):\n"
+                                                             f"{claim_lines(every, int(14000 * k))}\n\nControlli automatici: {str(checks)[:int(3000 * k)]}\n\n"
+                                                             f"Entità del Knowledge Graph: {ents[:int(3000 * k)]}\n\n"
+                                                             f"Evidenze citate (abbreviate):\n{self.evidence_block(cited, chars=int(COMPACT_CHARS * k), series_values=k == 1)}",
                                     max_tokens=8000)
                 claims, issues = guard.validate_claims(data.get("claims"), ev_by_id)
                 proposals, p_issues = self._validate_proposals(data.get("proposed_relations"), ev_by_id)
@@ -1354,7 +1447,7 @@ class Runner:
         claims = result.setdefault("claims", [])
         # Lacune di una singola tappa («questo documento non tratta X») non sono lacune della ricerca: X può stare in un
         # altro documento. Le lacune vengono solo dalla sintesi e passano dal controllo su tutte le evidenze.
-        stage_all = [dict(c) for c in (analyses or {}).get("historian", []) if c.get("stage")]
+        stage_all = [dict(c) for c in (analyses or {}).get("historian", []) + (analyses or {}).get("coverage", []) if c.get("stage")]
         cp.split_absence(stage_all)  # «X, ma non fornisce dati»: X resta, la lacuna del singolo documento no
         stage_claims = [c for c in stage_all if c.get("type") != "missing" and not cp.is_absence(c.get("text", ""))]
         if stage_claims:  # l'analisi per tappe resta intera; la sintesi aggiunge la lettura d'insieme
@@ -1377,7 +1470,9 @@ class Runner:
             secondary = prefer_primary(claims, evidence)
             dt.resolve_relative_dates(claims, evidence)  # «venerdì scorso» → data del documento, prima di confrontare i mesi
             removed: list[str] = []
+            units = cp.fix_units(claims, evidence)  # «1.561 miliardi» dove la fonte dice «$1,561 million»
             wrong_figs = check_figures(claims, evidence, removed)
+            wrong_figs += cp.flag_label_mismatch(claims, evidence, self.run.question)
             wrong_figs += check_event_dates(claims, evidence, removed) + flag_anachronisms(claims)
             gap_added = missing_from_frequency(claims, evidence, self.run.question)
             misattributed = cp.flag_misattribution(claims, evidence)
@@ -1411,6 +1506,8 @@ class Runner:
             notes.append(f"{linked} citazioni di articoli collegate al testo che li contiene.")
         if recheck:
             notes.append(f"{recheck} «dati mancanti» riclassificati: i documenti del progetto sembrano contenerli (da verificare).")
+        if units:
+            notes.append(f"{units} affermazioni con l'unità di misura corretta sulla fonte (milioni, miliardi).")
         if wrong_figs:
             notes.append(f"{wrong_figs} affermazioni con cifre che non corrispondono alle evidenze citate (valuta, mese o valore) "
                          "spostate tra quelle da verificare.")
@@ -1456,7 +1553,9 @@ class Runner:
                     # restava fuori e il verificatore concludeva che la fonte non esisteva.
                     cited = [i for i in c.get("evidence", []) if i in ev][:6]
                     size = int(900 * k * (3 / max(3, len(cited))))
-                    srcs = "\n".join(wrap_untrusted(i, ev[i]["label"] + (f" [{cc}]" if (cc := cp.source_country(ev[i])) else ""), _excerpt(ev[i]["text"], c["text"], size))
+                    srcs = "\n".join(wrap_untrusted(i, ev[i]["label"] + (f" [{cc}]" if (cc := cp.source_country(ev[i])) else ""),
+                                                     _excerpt(ev[i]["text"], c["text"], size)
+                                                     + (f"\nTITOLO DELLA TABELLA DA CUI VIENE LA CIFRA: {cap}" if (cap := cp.table_caption(ev[i]["text"], c["text"])) else ""))
                                      for i in cited)
                     parts.append(f"{n}. {c['text']}\n{srcs}")
                 return "Affermazioni da verificare:\n\n" + "\n\n".join(parts)
