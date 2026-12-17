@@ -380,6 +380,9 @@ _GLOSSARY = [
     (r"\b([Ll])a (contenimento|deprezzamento|rafforzamento|riallineamento|prestito|fabbisogno|disavanzo|avanzo|debito)\b", r"il \2"),
     (r"\b([Uu])na (forte |netta |brusca |rapida )?(deprezzamento|rafforzamento|riallineamento|contenimento|aumento|calo)\b",
      lambda m: ("Un " if m.group(1) == "U" else "un ") + (m.group(2) or "") + m.group(3)),
+    # Calchi dall'inglese militare (prova MSA): «droni di scavo (minesweepers)».
+    (r"\bdron[ei] di scavo(?: \(minesweepers?\))?", "dragamine"), (r"\bdragamine \(minesweepers?\)", "dragamine"),
+    (r"\bminesweepers?\b", "dragamine"),
 ]
 
 
@@ -449,3 +452,252 @@ def drop_repeated_hypotheses(claims: list[dict], words) -> int:
     removed = len(claims) - len(keep)
     claims[:] = keep
     return removed
+
+
+# --- Cifre: unità e riferimento (prova MSA, 17/12) ----------------------------------------------------------------
+
+_UNIT = {"thousand": 1e3, "mila": 1e3, "million": 1e6, "millions": 1e6, "milione": 1e6, "milioni": 1e6, "mln": 1e6, "mn": 1e6,
+         "billion": 1e9, "billions": 1e9, "miliardo": 1e9, "miliardi": 1e9, "mld": 1e9, "bn": 1e9}
+_UNIT_IT = {1e3: "mila", 1e6: "milioni", 1e9: "miliardi"}
+_AMOUNT = re.compile(r"(?<![\w.,])(\d{1,3}(?:(?:[.,]|\s(?=\d{3}\b))\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s?"
+                     r"(thousand|millions?|billions?|milion[ei]|miliard[oi]|mila|mln|mld|mn|bn)\b", re.I)
+_NUMTOK = re.compile(r"(?<![\w.,])\d{1,3}(?:(?:[.,]|\s(?=\d{3}\b))\d{3})+(?:[.,]\d+)?|(?<![\w.,])\d+(?:[.,]\d+)?")
+_FACT_TYPES = ("documented_fact", "estimate", "interpretation")
+
+
+def _it_value(num: str) -> float | None:
+    """Numero scritto in italiano: punto o spazio per le migliaia, virgola per i decimali («1.561» = 1561). Un punto
+    senza tre cifre dopo («5.3») è un decimale all'inglese."""
+    n = re.sub(r"[\s\u202f\u00a0]", "", num)
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?", n):
+        return float(n.replace(".", "").replace(",", "."))
+    if re.fullmatch(r"\d+(?:,\d+)?", n):
+        return float(n.replace(",", "."))
+    if re.fullmatch(r"\d+\.\d+", n):
+        return float(n)
+    return None
+
+
+def fix_units(claims: list[dict], evidence: list[dict]) -> int:
+    """«1.561 miliardi di dollari» dove la fonte dice «$1,561 million»: stesse cifre, unità mille volte più grande. Se
+    nessuna evidenza citata dà quel valore e una la dà con le stesse cifre in un'altra unità, si rimette l'unità della
+    fonte (milioni, miliardi, mila). Le cifre restano quelle scritte: cambia solo la parola dell'unità."""
+    from .guard import _readings
+
+    ev = {e["id"]: e for e in evidence}
+    fixed = 0
+    for c in claims:
+        if c.get("type") not in _FACT_TYPES or is_english(c.get("text", "")):
+            continue
+        srcs = [_spaces(ev[i].get("text", "")) for i in c.get("evidence", []) if i in ev]
+        if not srcs:
+            continue
+        text, changes = _spaces(c.get("text", "")), []
+        for m in _AMOUNT.finditer(text):
+            mult, val = _UNIT.get(m.group(2).lower()), _it_value(m.group(1))
+            if mult is None or val is None:
+                continue
+            want, digits, other = val * mult, re.sub(r"\D", "", m.group(1)), set()
+            found = False
+            for t in srcs:
+                for sm in _AMOUNT.finditer(t):
+                    smult = _UNIT.get(sm.group(2).lower())
+                    if smult is None:
+                        continue
+                    if any(abs(r * smult - want) <= max(want * 1e-3, 1.0) for r in _readings(re.sub(r"\s", "", sm.group(1)))):
+                        found = True
+                        break
+                    if re.sub(r"\D", "", sm.group(1)) == digits and smult != mult:
+                        other.add(smult)
+                if found:
+                    break
+            if not found and len(other) == 1 and (new := _UNIT_IT.get(other.pop())):
+                changes.append((m.start(2), m.end(2), new, m.group(2)))
+        if changes:
+            for a, b, new, _ in reversed(changes):
+                text = text[:a] + new + text[b:]
+            c["text"] = text
+            c["note"] = (f"Unità corretta sulla fonte ({', '.join(f'{o} → {n}' for _, _, n, o in changes)}). " + str(c.get("note", ""))).strip()
+            fixed += 1
+    return fixed
+
+
+def _flat(t: str) -> str:
+    """Minuscole, senza trattini né spazi doppi: «Off-Shore  Procurement» → «offshore procurement»."""
+    return re.sub(r"\s+", " ", re.sub(r"(?<=\w)-(?=\w)", "", (t or "").lower())).strip()
+
+
+_PHRASE = re.compile(r"\b[A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’-]+)+")
+_ACRONYM = re.compile(r"\b[A-Z]{3,6}\b")
+_NOT_TOPIC = re.compile(r"^(?:Regno Unito|Stati Uniti|United Kingdom|United States|Germania Occidentale|Paesi Bassi|Quale|Quali|Come|Che)\b")
+
+
+def key_phrases(question: str, evidence: list[dict]) -> list[set[str]]:
+    """I nomi propri del tema scritti nella domanda («Offshore Procurement», «Mutual Security Agency», sigle) che anche
+    le fonti usano. Per ognuno le forme con cui si riconosce: il nome, la sigla (anche quella delle fonti: «off-shore
+    procurement» → OSP) e, per i nomi di due parole, le singole parole lunghe («offshore»)."""
+    texts = [e.get("text", "") for e in evidence if e.get("kind") == "passage"]
+    flat = _flat(" ".join(texts))
+    out = []
+    for ph in dict.fromkeys(m.group(0) for m in _PHRASE.finditer(question or "")):
+        if _NOT_TOPIC.match(ph) or _flat(ph) not in flat:
+            continue
+        words = ph.split()
+        forms = {_flat(ph)}
+        letters = re.sub(r"[^A-Za-z]", "", ph)
+        rx = re.compile(r"[\s-]*".join(re.escape(ch) for ch in letters), re.I)
+        for t in texts:
+            if (m := rx.search(t)):
+                forms.add("".join(w[0] for w in re.split(r"[\s-]+", m.group(0)) if w).lower())
+                break
+        forms.add("".join(w[0] for w in words).lower())
+        if len(words) == 2:
+            forms |= {_flat(w) for w in words if len(w) >= 6}
+        out.append({f for f in forms if len(f) >= 3})
+    for acr in dict.fromkeys(_ACRONYM.findall(question or "")):
+        if re.search(rf"\b{acr}\b", " ".join(texts)):
+            out.append({acr.lower()})
+    return out
+
+
+def _has(forms: set[str], text: str) -> bool:
+    flat = _flat(text)
+    return any(re.search(rf"(?<!\w){re.escape(f)}(?!\w)", flat) for f in forms)
+
+
+def _sentence_bounds(text: str, pos: int) -> tuple[int, int]:
+    """La frase che contiene `pos`: i punti dopo una sigla («U.S.», «Mr.») non chiudono la frase."""
+    def ends(i: int, j: int):
+        for m in re.finditer(r"[.!?;]\s+|\n\s*\n", text[i:j]):
+            before = re.search(r"(\w+)$", text[i:i + m.start()])
+            w = before.group(1) if before else ""
+            if m.group(0).startswith("\n") or len(w) >= 3 or w.isdigit():
+                yield i + m.end()
+    start = max([0, *[e for e in ends(max(0, pos - 1500), pos)]])
+    nxt = next(iter(ends(pos, min(len(text), pos + 1500))), min(len(text), pos + 600))
+    return start, nxt
+
+
+def figure_context(text: str, pos: int) -> tuple[str, bool]:
+    """Il testo che dice a che cosa si riferisce la cifra in `pos`: per una tabella (riga con più numeri, o celle su righe
+    brevi) il titolo sopra la tabella, le intestazioni e la riga; per la prosa la frase. Restituisce (testo, è_tabella)."""
+    ls = text.rfind("\n", 0, pos) + 1
+    le = text.find("\n", pos)
+    le = len(text) if le < 0 else le
+    line = text[ls:le]
+
+    def tabular(ln: str) -> bool:
+        return (len(_NUMTOK.findall(ln)) >= 3 and len(ln) <= 300) or (len(ln.strip()) <= 60 and bool(re.search(r"\d", ln)))
+    if not tabular(line):
+        a, b = _sentence_bounds(text, pos)
+        return text[a:b], False
+    lines = text[:ls].split("\n")[:-1] if ls else []
+    heads, caption = [], ""
+    for ln in reversed(lines[-40:]):
+        if tabular(ln) or len(ln.strip()) <= 60:
+            if ln.strip() and not re.search(r"\d", ln):
+                heads.append(ln.strip())
+            continue
+        caption = ln.strip()[-300:]
+        break
+    return " | ".join([caption, *reversed(heads[:6]), line.strip()]), True
+
+
+def _table_title(ctx: str) -> str:
+    """Il primo pezzo non vuoto sopra la riga della cifra (titolo o intestazione della tabella)."""
+    parts = ctx.split(" | ")
+    return next((p for p in parts[:-1] if p.strip()), "")
+
+
+def table_caption(text: str, claim: str) -> str:
+    """Il titolo della tabella da cui viene la prima cifra dell'affermazione, se la cifra sta in una tabella."""
+    from .guard import _readings
+    from .workflow import _figures
+
+    for v, _ in _figures(claim)[:4]:
+        for m in _NUMTOK.finditer(text):
+            if any(abs(r - v) <= max(abs(v) * 1e-3, 1e-4) for r in _readings(re.sub(r"\s", "", m.group(0)))):
+                ctx, is_table = figure_context(text, m.start())
+                return _table_title(ctx)[:300] if is_table else ""
+    return ""
+
+
+def flag_label_mismatch(claims: list[dict], evidence: list[dict], question: str) -> int:
+    """Una cifra attribuita al tema della domanda («il programma di Offshore Procurement finanziò 2.665 milioni») che
+    nella fonte sta in una tabella o in una frase che di quel tema non parla (le spese per la difesa dei paesi NATO,
+    un aiuto al governo francese): l'affermazione diventa «da verificare» con il testo a cui la cifra si riferisce."""
+    from .guard import _readings
+    from .workflow import _figures
+
+    phrases = key_phrases(question, evidence)
+    if not phrases:
+        return 0
+    ev = {e["id"]: e for e in evidence}
+    flagged = 0
+    for c in claims:
+        if c.get("type") not in ("documented_fact", "estimate"):
+            continue
+        named = [f for f in phrases if _has(f, c.get("text", ""))]
+        cited = [ev[i] for i in c.get("evidence", []) if i in ev and ev[i].get("kind") == "passage"]
+        figs = _figures(c.get("text", ""))[:6]
+        if not named or not cited or not figs:
+            continue
+        contexts = []
+        for v, _ in figs:
+            for e in cited:
+                t = e.get("text", "")
+                for m in _NUMTOK.finditer(t):
+                    if any(abs(r - v) <= max(abs(v) * 1e-3, 1e-4) for r in _readings(re.sub(r"\s", "", m.group(0)))):
+                        contexts.append(figure_context(t, m.start()))
+        if not contexts:
+            continue  # cifre non trovate: lo segnala check_figures
+        if any(_has(f, ctx) for f in named for ctx, _ in contexts):
+            continue
+        ctx, is_table = contexts[0]
+        title = _table_title(ctx) if is_table else ""
+        where = f"nella tabella «{title[:160]}»" if title else "nella frase «" + re.sub(r"\s+", " ", ctx.split(" | ")[-1])[:200] + "»"
+        c["type"] = "to_verify"
+        c["note"] = (f"La cifra nella fonte sta {where}, che non parla di «{sorted(named[0], key=len)[-1]}»: "
+                     "verificare a che cosa si riferisce. " + str(c.get("note", ""))).strip()
+        flagged += 1
+    return flagged
+
+
+_MONEY_SENT = re.compile(r"\$\s?\d|\d[\d,.]*\s?(?:million|billion|thousand|milion|miliard)|\bper ?cent\b|%|two-thirds|one-third|"
+                         r"due terzi|un terzo", re.I)
+
+
+def missed_key_sentences(evidence: list[dict], question: str, claims: list[dict], limit: int = 6) -> list[tuple[str, str]]:
+    """Frasi delle fonti che parlano del tema della domanda con importi («two-thirds of the total of $450 million
+    "regular" off-shore procurement contracts…») e le cui cifre nessuna affermazione riporta: (id evidenza, frase)."""
+    phrases = key_phrases(question, evidence)
+    if not phrases:
+        return []
+    reported = {re.sub(r"\D", "", n).lstrip("0") for c in claims for n in _NUMTOK.findall(_spaces(c.get("text", "")))}
+    found: list[tuple[int, str, str]] = []
+    seen: set[str] = set()
+    for e in evidence:
+        if e.get("kind") != "passage":
+            continue
+        t = _spaces(e.get("text", ""))
+        pos = 0
+        while pos < len(t):
+            a, b = _sentence_bounds(t, pos)
+            b = max(b, pos + 1)
+            sent = re.sub(r"\s+", " ", t[a:b]).strip()
+            pos = b
+            if not sent or len(sent) > 600 or sent in seen or not _MONEY_SENT.search(sent):
+                continue
+            hits = sum(_has(f, sent) for f in phrases)
+            nums = {re.sub(r"\D", "", n).lstrip("0") for n in _NUMTOK.findall(sent)}
+            nums = {n for n in nums if n and not re.fullmatch(r"1[89]\d\d|20\d\d", n)}
+            if not hits or not nums or nums & reported:
+                continue
+            seen.add(sent)
+            a2, b2 = _sentence_bounds(t, b)
+            nxt = re.sub(r"\s+", " ", t[a2:b2]).strip() if b < len(t) else ""
+            if nxt and len(nxt) < 400 and _MONEY_SENT.search(nxt) and re.match(r"(?:In addition|Moreover|Furthermore|Also|Of this|Of these|Inoltre)\b", nxt):
+                sent = f"{sent} {nxt}"  # «In addition French contracts … about $180 million»: il seguito della stessa notizia
+            found.append((hits * 2 + len(_MONEY_SENT.findall(sent)), e["id"], sent))
+    found.sort(key=lambda x: -x[0])
+    return [(eid, sent) for _, eid, sent in found[:limit]]
