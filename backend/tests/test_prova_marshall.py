@@ -363,3 +363,48 @@ def test_series_figures_are_not_cited_with_a_law_that_does_not_contain_them():
           "E17": {"kind": "series", "stats": {"window": {"values": [["1947", 3883.0], ["1952", 7257.0]]}}}}
     c = [{"type": "documented_fact", "evidence": ["E2", "E17"], "text": "In Germania il PIL pro capite passò da 3.883 a 7.257 (+86,9%)."}]
     assert _cite_where_figures_are(c, ev) == 1 and c[0]["evidence"] == ["E17"]
+
+
+# --- War Room 44: numeri all'inglese al momento del controllo -----------------------------------------------------------
+
+def test_series_fact_with_english_number_format_is_not_declassed():
+    """L'AI scrive «4,498» e «+41.6%»; il formato italiano arriva dopo. Il controllo vale con entrambe le letture."""
+    from nexus.agents.guard import validate_claims
+
+    ev = {"E19": {"kind": "series", "text": "GDP per capita — Italy",
+                  "stats": {"window": {"values": [["1947", 4498], ["1952", 6371]]}}}}
+    ok, _ = validate_claims([{"type": "documented_fact", "evidence": ["E19"],
+                              "text": "In Italia il PIL pro capite passò da 4,498 nel 1947 a 6,371 nel 1952 (+41.6%)."}], ev)
+    bad, _ = validate_claims([{"type": "documented_fact", "evidence": ["E19"],
+                               "text": "In Italia il PIL pro capite passò da 4,498 nel 1947 a 6,371 nel 1952 (+45.0%)."}], ev)
+    assert ok[0]["type"] == "documented_fact" and bad[0]["type"] == "interpretation"
+
+
+# --- Rapporto 18 (War Room 44) ------------------------------------------------------------------------------------------
+
+UK_CLAIM = ("Nel Regno Unito il PIL pro capite è passato da 10.527 (1947) a 11.303 nel 1952, con un movimento più ampio tra il 1947 "
+      "e il 1951 da 10.527 a 11.354, pari a +7,9%; in Italia è passato da 4.498 (1947) a 6.371 (1952), con un incremento del +41,6%.")
+
+
+def test_percentage_with_the_wrong_years_is_dropped_from_the_abstract():
+    from nexus.services.studio import grounded_prose
+
+    claims = [{"type": "documented_fact", "text": UK_CLAIM}]
+    text, dropped = grounded_prose("Nel 1947-1952 il PIL pro capite crebbe nel Regno Unito (+7,9%). "
+                                   "Nel 1947-1952 il PIL pro capite crebbe in Italia (+41,6%).", claims)
+    assert "7,9" not in text and "41,6" in text and len(dropped) == 1
+
+
+def test_to_verify_claim_merging_two_documented_facts_is_a_duplicate():
+    from nexus.services.studio import one_class
+
+    a = ("George C. Marshall affermò che l'iniziativa per la ripresa economica europea dovesse partire dall'Europa stessa, "
+         "tramite un programma congiunto concordato tra le nazioni europee.")
+    b = ("Marshall precisò che il governo degli Stati Uniti non avrebbe dovuto redigere unilateralmente un piano per la ripresa "
+         "europea, limitandosi a fornire un aiuto amichevole nella stesura e un successivo supporto.")
+    merged = ("Nel discorso Marshall affermò che l'iniziativa per la ripresa economica europea doveva partire dall'Europa stessa e "
+              "che le nazioni europee dovevano concordare un programma congiunto, mentre il governo degli Stati Uniti non avrebbe "
+              "redatto unilateralmente il piano, limitandosi a un aiuto amichevole nella stesura e al successivo supporto.")
+    claims = [{"type": "documented_fact", "text": a}, {"type": "documented_fact", "text": b}, {"type": "to_verify", "text": merged}]
+    one_class(claims)
+    assert [c["type"] for c in claims] == ["documented_fact", "documented_fact"]

@@ -1509,6 +1509,25 @@ class Runner:
             return 0, 0
         docs = [(e, set(terms(f"{e.get('label', '')} {e.get('text', '')}"))) for e in evidence if e.get("kind") in ("passage", "event")]
         series = [e for e in evidence if e.get("kind") == "series"]
+        # Oltre alle evidenze raccolte, i passaggi dei documenti del PROGETTO più vicini alla lacuna: «non riportano gli
+        # importi del primo anno» era falsa perché il CRS li contiene («$5.3 billion over a one-year period»), ma quel
+        # passaggio non era entrato tra le evidenze della ricerca.
+        extra: dict[int, list[dict]] = {}
+        try:
+            from ..services import research
+
+            scope = self._project_scope()
+            doc_ids = self.run.options.get("document_ids") or (sorted(scope["document"]) if scope and scope["document"] else None)
+            have = {(e.get("ref") or {}).get("chunk_id") for e in evidence}
+            for n, c in enumerate(gaps):
+                found = []
+                for q in [c["text"][:300]] + translations(c["text"])[:1]:
+                    ps, _ = research.retrieve(self.db, self.user, self.settings, q, "hybrid", 3, doc_ids)
+                    found += [p for p in ps if p.chunk_id not in have and p.chunk_id not in {f["chunk"] for f in found}]
+                extra[n] = [{"id": f"D{p.chunk_id}", "chunk": p.chunk_id, "label": f"{p.document_title}, {p.locator}".strip(", "),
+                             "text": p.text} for p in found[:3]]
+        except Exception:  # noqa: BLE001 - senza ricerca nei documenti restano le evidenze raccolte
+            extra = {}
         dropped, narrowed = 0, 0
         for b in range(0, len(gaps), self.GAPS_BATCH):
             batch = gaps[b:b + self.GAPS_BATCH]
@@ -1531,6 +1550,8 @@ class Runner:
                             near.append(e)
                     srcs = [wrap_untrusted(e["id"], e.get("label", ""), _excerpt(e.get("text", ""), c["text"], int(600 * k)))
                             for e in near]
+                    srcs += [wrap_untrusted(e["id"], e["label"] + " [documento del progetto]", _excerpt(e["text"], c["text"], int(600 * k)))
+                             for e in extra.get(gaps.index(c), [])]
                     srcs += [wrap_untrusted(e["id"], e.get("label", ""), _excerpt(e.get("text", ""), c["text"], int(300 * k)))
                              for e in series[:6]]
                     parts.append(f"{n}. LACUNA: {c['text']}\n" + "\n".join(srcs))
@@ -1541,7 +1562,7 @@ class Runner:
                 self.step("gap_checker", status="failed", executor="ai", summary="Controllo AI delle lacune non riuscito: restano i controlli automatici.",
                           error=str(exc)[:500], t0=t0)
                 continue
-            ids = {e["id"] for e in evidence}
+            ids = {e["id"] for e in evidence} | {e["id"] for lst in extra.values() for e in lst}
             n_drop = n_fix = 0
             for chk in data.get("checks") or []:
                 c = _match_check(batch, chk)
