@@ -210,14 +210,20 @@ class FallbackClient(LLMClient):
         try:
             return self.primary.complete(system, user, max_tokens)
         except ProviderError as exc:
-            if not exc.retryable:
+            long = is_too_long(exc)
+            if not exc.retryable and not long:
                 raise
+            # Testo troppo lungo per il principale (limite per richiesta del piano gratuito): la riserva, con un limite più
+            # largo, riceve il testo intero; se non ci sta nemmeno lì, chi chiama lo accorcia.
             try:
                 res = self.backup.complete(system, user, max_tokens)
             except ProviderError as bexc:
+                if long:
+                    raise exc from bexc
                 # Riserva non utilizzabile: resta l'errore temporaneo del principale, così la ricerca va in pausa e riprende.
                 raise ProviderError(f"{exc} (riserva non disponibile: {str(bexc)[:120]})", retryable=True, retry_after=exc.retry_after) from bexc
-            res.notes = [*res.notes, f"Fornitore principale al limite ({str(exc)[:80]}): risposta dal fornitore di riserva ({res.model})."]
+            why = "testo troppo lungo per il fornitore principale" if long else f"fornitore principale al limite ({str(exc)[:80]})"
+            res.notes = [*res.notes, f"{why[0].upper()}{why[1:]}: risposta dal fornitore di riserva ({res.model})."]
             return res
 
 
@@ -238,7 +244,7 @@ class LightClient(LLMClient):
             try:
                 return self.light.complete(system, user, max_tokens)
             except ProviderError as exc:
-                if not exc.retryable:
+                if not exc.retryable and not is_too_long(exc):  # un testo troppo lungo non vuol dire modello ritirato
                     self.unavailable.add(self.light.model)
         return self.full.complete(system, user, max_tokens)
 

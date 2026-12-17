@@ -184,3 +184,93 @@ def test_missed_figures_become_claims_kept_in_the_report():
     assert len(got) == 1 and got[0]["stage"] == "Dati chiave delle fonti" and "$450 million" in seen[0]
     assert steps == [("historian", "executed")]
     assert r._cover_missed(Q, EV, {"historian": got}) == [] and len(seen) == 1  # già riportato: nessuna richiesta
+
+
+# --- Seconda prova (War Room 47) ------------------------------------------------------------------------------------
+
+def test_text_too_long_for_primary_goes_to_backup_and_back_to_caller_if_too_long_there():
+    from types import SimpleNamespace
+
+    class Primary:
+        provider, model = "groq", "big"
+
+        def complete(self, system, user, max_tokens=4000):
+            raise llm.ProviderError(llm.TOO_LONG, too_long=True)
+
+    class Backup:
+        provider, model = "gemini", "flash"
+
+        def __init__(self, fail=False):
+            self.fail, self.calls = fail, 0
+
+        def complete(self, system, user, max_tokens=4000):
+            self.calls += 1
+            if self.fail:
+                raise llm.ProviderError("Testo troppo lungo per il fornitore AI (HTTP 413).", too_long=True)
+            return SimpleNamespace(text="{}", notes=[], model="flash")
+
+    res = llm.FallbackClient(Primary(), Backup()).complete("s", "u")
+    assert res.text == "{}" and "troppo lungo per il fornitore principale" in res.notes[0]
+    b = Backup(fail=True)
+    with pytest.raises(llm.ProviderError) as exc:
+        llm.FallbackClient(Primary(), b).complete("s", "u")
+    assert b.calls == 1 and llm.is_too_long(exc.value)  # chi chiama accorcia il testo e riprova
+
+
+def test_short_heads_for_skeptic_and_synthesis():
+    from nexus.agents.workflow import Runner
+
+    r = Runner.__new__(Runner)
+    e = {"id": "E1", "kind": "passage", "label": "FRUS 1952–1954, vol. VI, parte 2, doc. 507: telegramma " + "x" * 200,
+         "source": "Office of the Historian, history.state.gov — licenza pubblico dominio (dichiarata) " + "y" * 200, "text": "t" * 900}
+    full, short = r.evidence_block([e], chars=450), r.evidence_block([e], chars=450, short=True)
+    assert "history.state.gov" in full and "history.state.gov" not in short and len(short) < len(full) - 250
+
+
+def test_table_unit_from_header_and_program_names_in_interpretations():
+    claims = [{"type": "documented_fact", "evidence": ["E1"], "text": "Nel FY 1952 la Francia spese 3.000 miliardi di dollari."},
+              {"type": "interpretation", "evidence": ["E1"],
+               "text": "Nel FY 1952 la Francia aveva un piano paese di 3.000 milioni di dollari nell'ambito del Mutual Security Program."},
+              {"type": "interpretation", "evidence": ["E1"],
+               "text": "L'impatto dell'OFFSHORE PROCUREMENT fu significativo: 3.000 milioni andarono alla meccanica pesante."}]
+    ev = [dict(EV[0], text=EV[0]["text"] + "\nThe Mutual Security Program continued.")]
+    assert cp.fix_units(claims, ev) == 1 and "3.000 milioni di dollari" in claims[0]["text"]
+    assert cp.flag_label_mismatch(claims, ev, Q) == 2
+    assert claims[1]["type"] == claims[2]["type"] == "to_verify" and "Defense Expenditures" in claims[1]["note"]
+
+
+def test_figure_for_other_american_republics_and_statute_title_not_flagged():
+    law = ("Sec. 401. There is hereby authorized to be appropriated to the President for the fiscal year 1952 not to exceed "
+           "$38,150,000 for military assistance to the other American Republics. Sec. 101. There is hereby authorized to be "
+           "appropriated for the fiscal year 1952 not to exceed $5,028,000,000 for military assistance in Europe.")
+    ev = [{"id": "L1", "kind": "passage", "label": "Mutual Security Act of 1951", "doc_title": "Mutual Security Act of 1951", "text": law}]
+    claims = [{"type": "documented_fact", "evidence": ["L1"], "text": "Il titolo IV stanziava 38.150.000 $ per l'assistenza militare."},
+              {"type": "documented_fact", "evidence": ["L1"],
+               "text": "Il Mutual Security Act autorizzava 38.150.000 $ per l'assistenza militare alle altre Repubbliche americane."},
+              {"type": "documented_fact", "evidence": ["L1"], "text": "Il Mutual Security Act autorizzava 5.028.000.000 $ per l'Europa."}]
+    assert cp.flag_region_scope(claims, ev) == 1 and claims[0]["type"] == "to_verify"
+    assert "altre Repubbliche americane" in claims[0]["note"]
+    assert cp.flag_label_mismatch(claims, ev, Q) == 0  # il nome della legge è il titolo del documento citato
+
+
+def test_same_figures_twice_keeps_the_stronger_and_edc_is_not_euratom():
+    claims = [{"type": "to_verify", "evidence": ["E1"], "text": "Gli impegni per la Francia ammontavano a 684 milioni di dollari."},
+              {"type": "documented_fact", "evidence": ["E1", "E2"], "text": "Per la Francia gli impegni ammontavano a 684 milioni di dollari."},
+              {"type": "documented_fact", "evidence": ["E3"], "text": "La Germania ricevette 684 milioni per altri scopi del tutto diversi."}]
+    assert cp.dedupe_by_figures(claims) == 1 and len(claims) == 2
+    assert claims[0]["type"] == "documented_fact" and claims[0]["evidence"] == ["E1", "E2"]
+    g = [{"type": "interpretation", "text": "Fino alla definizione del dibattito sull'Euratom (EDC)."}]
+    cp.apply_glossary(g)
+    assert g[0]["text"] == "Fino alla definizione del dibattito sulla Comunità europea di difesa (CED)."
+
+
+def test_research_brings_the_passage_with_the_offshore_figures(client):
+    from .factories import upload
+
+    filler = "\n\n".join(f"Section {i}. The Mutual Security Agency reviewed the general situation of the alliance and the "
+                         f"political outlook of member governments in meeting number {i}, without new decisions." for i in range(60))
+    text = filler + "\n\n" + D162.split("\n\n")[1] + "\n\n" + filler.replace("Section", "Part")
+    d = upload(client, "nsc135.txt", text.encode()).json()
+    run = client.post("/api/research/runs", json={"question": Q, "document_ids": [d["id"]]}).json()
+    ev = client.get(f"/api/research/runs/{run['id']}").json().get("evidence") or run.get("evidence") or []
+    assert any("$450 million" in e.get("text", "") for e in ev)

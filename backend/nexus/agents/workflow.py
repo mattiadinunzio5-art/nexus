@@ -994,6 +994,13 @@ class Runner:
         for p in research.expand_rows(self.db, self.user, q_rows, [], doc_ids or sorted({e["ref"]["document_id"] for e in evidence if e["kind"] == "passage"}), 4)[-4:]:
             add(p, PER_DOC + 2, MAX_PASSAGES + COVERAGE_EXTRA + 4)
         self.mem("ricerca: righe di tabella")
+        # Frasi chiave: i passaggi dei documenti del progetto che nominano il tema della domanda (nomi propri, sigle) insieme
+        # a importi. Nella prova MSA la frase sui 450 milioni di contratti OSP stava in un documento di 185 passaggi e la
+        # ricerca a parole non la prendeva.
+        if doc_ids:
+            for p in self._key_chunks(doc_ids):
+                add(p, PER_DOC + 3, MAX_PASSAGES + COVERAGE_EXTRA + 10)
+            self.mem("ricerca: frasi chiave")
         # Eventi: punteggio = numero di termini della domanda presenti in titolo/descrizione.
         tset = set(plan.get("terms", []))
         scored = []
@@ -1051,6 +1058,36 @@ class Runner:
                   summary=f"Evidenze raccolte: {counts.get('passage', 0)} passaggi, {counts.get('event', 0)} eventi, {counts.get('series', 0)} serie",
                   output={"counts": dict(counts)}, issues=issues)
         return evidence, issues
+
+    def _key_chunks(self, doc_ids: list[int], limit: int = 6) -> list:
+        """I passaggi con più frasi che nominano il tema della domanda e un importo (al massimo 3 per documento)."""
+        from ..core import library
+        from ..models import Document, DocumentChunk
+        from ..research.answer import Passage
+        from ..research.citations import format_citation
+
+        visible = library.visible_owner_ids(self.db, self.user)
+        docs = {d.id: d for d in (self.db.get(Document, i) for i in doc_ids) if d is not None and d.owner_id in visible}
+        if not docs:
+            return []
+        chunks = list(self.db.scalars(select(DocumentChunk).where(DocumentChunk.document_id.in_(list(docs)))))
+        phrases = cp.key_phrases(self.run.question, [{"kind": "passage", "text": c.text} for c in chunks])
+        if not phrases:
+            return []
+        scored = sorted(((n, c) for c in chunks if (n := len(cp.key_sentences(c.text, phrases)))),
+                        key=lambda x: (-x[0], x[1].document_id, x[1].ordinal))
+        out, per = [], Counter()
+        for _, c in scored:
+            if per[c.document_id] >= 3:
+                continue
+            per[c.document_id] += 1
+            d = docs[c.document_id]
+            s = self.db.get(Source, d.source_id) if d.source_id else None
+            label = format_citation(s) if s else f"{d.title} [documento senza scheda bibliografica]"
+            out.append(Passage(c.id, d.id, d.title, c.page, c.locator, c.text, 0.0, c.injection_flag, label))
+            if len(out) >= limit:
+                break
+        return out
 
     def _best_chunk(self, document_id: int, q: str, extra_terms: list[str]) -> list:
         """Passaggio di un documento con più termini in comune con la domanda (anche zero: il primo), quando la ricerca
@@ -1144,9 +1181,11 @@ class Runner:
                 "stats": stats, "missing": s.missing_count, "injection_flag": False}
 
     def evidence_block(self, evidence: list[dict], kinds: set[str] | None = None, chars: int | None = None,
-                       series_values: bool = True) -> str:
+                       series_values: bool = True, short: bool = False) -> str:
         def head(e: dict) -> str:
             cls = CLASS_IT.get(e.get("source_class", ""))
+            if short:  # controanalisi e sintesi: il titolo basta (titolo, ente e licenza erano 500 caratteri per evidenza)
+                return e["label"][:100] + (f" [{cls}]" if cls else "")
             return f"{e['label']} — {e['source']}" + (f" [{cls}]" if cls else "")
 
         if chars:  # la parte della serie con i valori della finestra non va tagliata
@@ -1365,7 +1404,7 @@ class Runner:
                 data, res = self.ai("skeptic", lambda k: f"Domanda: {self.run.question}\n\nAffermazioni degli agenti (una per riga: [agente] tipo: testo [evidenze]):\n"
                                                          f"{claim_lines(analyses, int(10000 * k))}\n\n"
                                                          f"Controlli automatici già rilevati: {str(checks)[:int(3000 * k)]}\n\nEvidenze citate (abbreviate):\n"
-                                                         f"{self.evidence_block(cited, chars=int(COMPACT_CHARS * k), series_values=k == 1)}")
+                                                         f"{self.evidence_block(cited, chars=int(COMPACT_CHARS * k), series_values=k == 1, short=True)}")
                 claims, issues = guard.validate_claims(data.get("claims"), {e["id"]: e for e in evidence})
                 self.step("skeptic", status="executed", executor="ai", summary=str(data.get("notes", ""))[:1000] or f"{len(claims)} obiezioni",
                           output={"claims": claims, "rule_checks": checks}, issues=issues, res=res)
@@ -1418,7 +1457,7 @@ class Runner:
                 data, res = self.ai("synthesizer", lambda k: f"Domanda: {self.run.question}\n\nRisultati (una affermazione per riga: [agente] tipo: testo [evidenze]):\n"
                                                              f"{claim_lines(every, int(14000 * k))}\n\nControlli automatici: {str(checks)[:int(3000 * k)]}\n\n"
                                                              f"Entità del Knowledge Graph: {ents[:int(3000 * k)]}\n\n"
-                                                             f"Evidenze citate (abbreviate):\n{self.evidence_block(cited, chars=int(COMPACT_CHARS * k), series_values=k == 1)}",
+                                                             f"Evidenze citate (abbreviate):\n{self.evidence_block(cited, chars=int(COMPACT_CHARS * k), series_values=k == 1, short=True)}",
                                     max_tokens=8000)
                 claims, issues = guard.validate_claims(data.get("claims"), ev_by_id)
                 proposals, p_issues = self._validate_proposals(data.get("proposed_relations"), ev_by_id)
@@ -1466,13 +1505,13 @@ class Runner:
             linked = link_article_sources(claims, evidence)
             contradicted = drop_contradicted_missing(claims, evidence)  # prima: un dato già nel rapporto non è «da verificare»
             recheck = self._recheck_missing(claims, evidence)
-            twins = dedupe_claims(claims)
+            twins = dedupe_claims(claims) + cp.dedupe_by_figures(claims)
             secondary = prefer_primary(claims, evidence)
             dt.resolve_relative_dates(claims, evidence)  # «venerdì scorso» → data del documento, prima di confrontare i mesi
             removed: list[str] = []
             units = cp.fix_units(claims, evidence)  # «1.561 miliardi» dove la fonte dice «$1,561 million»
             wrong_figs = check_figures(claims, evidence, removed)
-            wrong_figs += cp.flag_label_mismatch(claims, evidence, self.run.question)
+            wrong_figs += cp.flag_label_mismatch(claims, evidence, self.run.question) + cp.flag_region_scope(claims, evidence)
             wrong_figs += check_event_dates(claims, evidence, removed) + flag_anachronisms(claims)
             gap_added = missing_from_frequency(claims, evidence, self.run.question)
             misattributed = cp.flag_misattribution(claims, evidence)
