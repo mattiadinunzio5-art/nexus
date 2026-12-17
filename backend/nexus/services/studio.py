@@ -537,6 +537,17 @@ def _sentences(body: str) -> list[str]:
     return out
 
 
+def _union_twin(text: str, others: list[str]) -> bool:
+    """La voce fonde due frasi presenti altrove (≥ 75% delle sue radici nella loro unione, almeno 5 radici da ciascuna)."""
+    from ..research.text import stem, terms
+
+    w = {stem(t) for t in terms(text)}
+    if len(w) < 12:
+        return False
+    sets = sorted(({stem(t) for t in terms(o)} for o in others), key=lambda o: len(w & o), reverse=True)[:2]
+    return len(sets) == 2 and all(len(w & o) >= 5 for o in sets) and len(w & (sets[0] | sets[1])) / len(w) >= 0.75
+
+
 def report_criteria(r: Report, run) -> list[CheckItem]:
     """I quattro criteri di un rapporto nato da una ricerca (definiti dopo le prove sul Piano Marshall, 16/12/2026):
     1. Analisi, Conclusioni e Abstract non contengono cifre che nessuna affermazione della ricerca riporta;
@@ -569,7 +580,7 @@ def report_criteria(r: Report, run) -> list[CheckItem]:
         meta += [x[:110] for x in _sentences(body.get(k, "")) if _META_TEXT.search(x)]
     limit_lines = [m.group(2) for ln in body.get("limitations", "").splitlines() if (m := _LABEL_LINE.match(ln))]
     others = [x for k in prose_keys + ("counterarguments",) for x in _sentences(body.get(k, ""))]
-    twins = [t[:110] for t in limit_lines if _near_twin(t, [{"text": o} for o in others])]
+    twins = [t[:110] for t in limit_lines if _near_twin(t, [{"text": o} for o in others]) or _union_twin(t, others)]
     ok_all = run is not None
     return [
         CheckItem(key="criteria_figures", label="Criterio 1 — Nel testo solo cifre riportate dalle affermazioni della ricerca",
@@ -1031,11 +1042,36 @@ def grounded_prose(text: str, claims: list[dict]) -> tuple[str, list[str]]:
         content = {w for w in terms(sent) if len(w) > 3}
         # Una frase dell'AI deve parlare delle cose che le affermazioni dicono: almeno metà delle sue parole di contenuto.
         ungrounded = len(content) >= 4 and len(content & vocab) / len(content) < 0.5
-        if nums or _SAYS_ABSENT.search(sent) or ungrounded or _twin_of_unshown(sent, claims):
+        if nums or _SAYS_ABSENT.search(sent) or ungrounded or _twin_of_unshown(sent, claims) or _pct_wrong_years(sent, shown):
             dropped.append(sent)
         else:
             keep.append(sent)
     return " ".join(keep).strip(), dropped
+
+
+_YEAR_RX = re.compile(r"\b(1[5-9]\d\d|20[0-4]\d)\b")
+_PCT_RX = re.compile(r"[+-]?\s?(\d+(?:[.,]\d+)?)\s?%")
+
+
+def _pct_wrong_years(sent: str, shown: list[dict]) -> bool:
+    """Una percentuale riportata con anni diversi da quelli a cui la riferisce l'affermazione: «Regno Unito +7,9% nel
+    1947-1952» quando +7,9% è il 1947-1951 (nel 1947-1952 è +7,4%). Gli anni della percentuale nell'affermazione sono
+    quelli scritti poco prima; devono comparire tutti negli anni della frase."""
+    years_s = set(_YEAR_RX.findall(sent))
+    if not years_s:
+        return False
+    for m in _PCT_RX.finditer(sent):
+        key = m.group(1).replace(",", ".")
+        spans = []
+        for c in shown:
+            t = c.get("text", "")
+            for mc in _PCT_RX.finditer(t):
+                if mc.group(1).replace(",", ".") == key:
+                    spans.append(set(_YEAR_RX.findall(t[max(0, mc.start() - 110):mc.start()])))
+        spans = [y for y in spans if y]
+        if spans and not any(y <= years_s for y in spans):
+            return True
+    return False
 
 
 def _twin_of_unshown(sent: str, claims: list[dict]) -> bool:
@@ -1086,7 +1122,23 @@ def one_class(claims: list[dict]) -> int:
         # La copia più prudente prende il posto dell'altra; a parità, quella in italiano (non «Belgium/Luxembourg»).
         if rc < rt or (rc == rt and is_english(twin.get("text", "")) and not is_english(c.get("text", ""))):
             out[out.index(twin)] = c
-    claims[:] = out
+    # Una voce da verificare che fonde due affermazioni già documentate (≥ 75% delle sue radici nella loro unione):
+    # le parti sono verificate una per una, la fusione è un doppione e non resta anche nei Limiti.
+    from ..research.text import stem, terms
+
+    shown = [c for c in out if c.get("type") in ("documented_fact", "interpretation", "estimate")]
+    keep = []
+    for c in out:
+        if c.get("type") == "to_verify":
+            w = {stem(t) for t in terms(c.get("text", ""))}
+            parts = sorted(shown, key=lambda o: len(w & {stem(t) for t in terms(o.get("text", ""))}), reverse=True)[:2]
+            union = set().union(*({stem(t) for t in terms(o.get("text", ""))} for o in parts)) if parts else set()
+            if len(w) >= 12 and len(parts) == 2 and len(w & union) / len(w) >= 0.75 and \
+                    all(len(w & {stem(t) for t in terms(o.get("text", ""))}) >= 5 for o in parts):
+                removed += 1
+                continue
+        keep.append(c)
+    claims[:] = keep
     return removed
 
 
@@ -1537,7 +1589,8 @@ _CLASS_NAMES = re.compile(r"\bfatt[oi] documentat[oi]\b|\bdat[oi] mancant[ei]\b|
 def _strip_internal(text: str) -> str:
     from ..agents.completeness import strip_internal_labels
 
-    return strip_internal_labels(text)
+    text = re.sub(r"(?<![\w)])([+-])\s+(?=\d)", r"\1", strip_internal_labels(text))  # «+ 41,6 %» → «+41,6%»
+    return re.sub(r"(\d)\s+%", r"\1%", text)
 
 
 def _without_gaps(text: str) -> str:
