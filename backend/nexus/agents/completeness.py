@@ -387,6 +387,7 @@ _GLOSSARY = [
     (r"\b([Ss]ull|[Dd]ell|[Aa]ll|[Nn]ell|[Ll])['’]Euratom \(EDC\)",
      lambda m: {"sull": "sulla", "dell": "della", "all": "alla", "nell": "nella", "l": "la"}[m.group(1).lower()] + " Comunità europea di difesa (CED)"),
     (r"\bEuratom \(EDC\)", "Comunità europea di difesa (CED)"), (r"\(EDC\)", "(CED)"),
+    (r"\bEuropean Defen[cs]e Community\b", "Comunità europea di difesa"),
 ]
 
 
@@ -735,7 +736,10 @@ def missed_key_sentences(evidence: list[dict], question: str, claims: list[dict]
     phrases = key_phrases(question, evidence)
     if not phrases:
         return []
-    reported = {re.sub(r"\D", "", n).lstrip("0") for c in claims for n in _NUMTOK.findall(_spaces(c.get("text", "")))}
+    # Riportate sono le cifre che un'affermazione lega al tema: «200 milioni» scritti come aiuto alla bilancia dei pagamenti
+    # non riportano i 200 milioni di «off-shore purchase» della stessa fonte (prova MSA, d507).
+    reported = {re.sub(r"\D", "", n).lstrip("0") for c in claims if any(_has(f, c.get("text", "")) for f in phrases)
+                for n in _NUMTOK.findall(_spaces(c.get("text", "")))}
     found: list[tuple[int, str, str]] = []
     seen: set[str] = set()
     for e in evidence:
@@ -756,6 +760,10 @@ def missed_key_sentences(evidence: list[dict], question: str, claims: list[dict]
             if not hits or not nums or nums & reported:
                 continue
             seen.add(sent)
+            if _ITEM.search(sent):  # una voce di una ripartizione «(A) … (D)»: tutta la ripartizione, con il suo totale
+                lo = max(0, t.rfind("\n\n", 0, a) + 1, a - 500)
+                hi = t.find("\n\n", b)
+                sent = re.sub(r"\s+", " ", t[lo:min(len(t), b + 500) if hi < 0 else min(hi, b + 500)]).strip()[:1000]
             a2, b2 = _sentence_bounds(t, b)
             nxt = re.sub(r"\s+", " ", t[a2:b2]).strip() if b < len(t) else ""
             if nxt and len(nxt) < 400 and _MONEY_SENT.search(nxt) and re.match(r"(?:In addition|Moreover|Furthermore|Also|Of this|Of these|Inoltre)\b", nxt):
@@ -844,3 +852,103 @@ def dedupe_by_figures(claims: list[dict]) -> int:
         twin["evidence"] = ev
     claims[:] = out
     return removed
+
+
+_GAP_Q = re.compile(r"non permett\w* di stabilire|che cosa (?:le fonti )?non|cosa manca|lacun|per paese", re.I)
+_Q_COUNTRY = [("Italia", r"\bItal(?:ia|y|ian)"), ("Francia", r"\bFran(?:cia|ce|ch)"),
+              ("Germania occidentale", r"\bGerman(?:ia|y)|West German|Repubblica federale|Federal Republic"),
+              ("Regno Unito", r"\bRegno Unito|United Kingdom|\bU\.?K\.?\b|Britain|British|britannic"),
+              ("Belgio", r"\bBelgi"), ("Paesi Bassi", r"Paesi Bassi|Netherlands|Dutch"), ("Danimarca", r"Danimarca|Denmark"),
+              ("Norvegia", r"Norvegia|Norway"), ("Grecia", r"Grecia|Greece"), ("Turchia", r"Turchia|Turkey")]
+
+
+def add_country_gaps(claims: list[dict], evidence: list[dict], question: str) -> int:
+    """La domanda chiede importi per paese e che cosa le fonti non permettono di stabilire: per ogni paese della domanda
+    senza un importo né nelle affermazioni né in una frase delle fonti sul tema, si aggiunge il dato mancante. Nella prova
+    MSA i Limiti non dicevano che mancavano gli importi OSP per Germania occidentale e Regno Unito."""
+    if not _GAP_Q.search(question or ""):
+        return 0
+    asked = [(name, rx) for name, rx in _Q_COUNTRY if re.search(rx, question or "", re.I)]
+    phrases = key_phrases(question, evidence)
+    topic = next((ph for ph in _PHRASE.findall(question or "") if not _NOT_TOPIC.match(ph) and _PROGRAM.search(ph)), "")
+    money = re.compile(r"\$\s?\d|\d[\d.,\s]*\s?(?:million|billion|milion|miliard)", re.I)
+    added = 0
+    for name, rx in asked:
+        if any(c.get("type") in _FACT_TYPES + ("to_verify",) and re.search(rx, c.get("text", ""), re.I) and money.search(c.get("text", ""))
+               for c in claims):
+            continue
+        if any(c.get("type") == "missing" and re.search(rx, c.get("text", ""), re.I) for c in claims):
+            continue
+        if phrases and any(re.search(rx, s, re.I) and money.search(s)
+                           for e in evidence if e.get("kind") == "passage" for s in key_sentences(e.get("text", ""), phrases)):
+            continue  # una fonte dà un importo sul tema per quel paese: non è una lacuna
+        what = f"di {topic}" if topic else "del tema della domanda"
+        claims.append({"type": "missing", "evidence": [], "support": "none", "coverage": 0.0,
+                       "text": f"Le fonti raccolte non indicano importi {what} per {name}.",
+                       "note": "Lacuna aggiunta in automatico: nessuna affermazione né frase delle fonti dà un importo per questo paese."})
+        added += 1
+    return added
+
+
+_ITEM = re.compile(r"\(\s*[A-Ha-h1-9]\s*\)")
+_OTHER_PURPOSE = re.compile(r"bilancia dei pagamenti|\baiut[oi]\b|assistenza economica|sostegno (?:al|del) bilancio|\bprestit|"
+                            r"\bdon[oi]\b|sovvenzion|finanziament|economic aid|balance of payments|budget(?:ary)? support", re.I)
+
+
+def _item_context(text: str, pos: int) -> str:
+    """La voce di una ripartizione («(D) $200 million … off-shore purchase …») che contiene `pos`, o la sua frase."""
+    a, b = _sentence_bounds(text, pos)
+    sent = text[a:b]
+    marks = [m.start() + a for m in _ITEM.finditer(sent)]
+    before = [x for x in marks if x <= pos]
+    after = [x for x in marks if x > pos]
+    if before:
+        return text[before[-1]:(after[0] if after else b)]
+    return sent if len(sent) <= 400 else text[max(a, pos - 200):min(b, pos + 200)]
+
+
+def flag_topic_reassigned(claims: list[dict], evidence: list[dict], question: str) -> int:
+    """La cifra che la fonte lega al tema della domanda («(D) $200 million … off-shore purchase») presentata come un'altra
+    cosa («un finanziamento di 200 milioni per la bilancia dei pagamenti»): l'affermazione diventa «da verificare»."""
+    phrases = key_phrases(question, evidence)
+    if not phrases:
+        return 0
+    ev = {e["id"]: e for e in evidence}
+    flagged = 0
+    for c in claims:
+        text = c.get("text", "")
+        if c.get("type") not in ("documented_fact", "estimate", "interpretation", "hypothesis") or any(_has(f, text) for f in phrases):
+            continue
+        if not _OTHER_PURPOSE.search(text):
+            continue
+        for v in [x for x in _claim_values(text) if max(x) >= 10][:6]:
+            hit = next((e for e in (ev[i] for i in c.get("evidence", []) if i in ev and ev[i].get("kind") == "passage")
+                        for m in _source_hits(e.get("text", ""), v)
+                        if any(_has(f, _item_context(e.get("text", ""), m.start())) for f in phrases)), None)
+            if hit:
+                name = sorted(next(f for f in phrases), key=len)[-1]
+                c["type"] = "to_verify"
+                c["note"] = (f"Nella fonte questa cifra è legata a «{name}»: l'affermazione la presenta come un'altra cosa. "
+                             + str(c.get("note", ""))).strip()
+                flagged += 1
+                break
+    return flagged
+
+
+def off_topic_candidates(claims: list[dict], question: str, evidence: list[dict]) -> list[dict]:
+    """Affermazioni senza nessuna parola della domanda, a parte i nomi propri del tema (che compaiono anche nei paragrafi
+    fuori tema: il personale della Mutual Security Agency). Le giudica poi il controllo di pertinenza."""
+    from ..research.crosslang import expand_terms
+    from ..research.text import terms
+
+    name_words = {w for f in key_phrases(question, evidence) for x in f for w in x.split()}
+    name_words |= {w for ph in _PHRASE.findall(question or "") if not _NOT_TOPIC.match(ph) for w in terms(ph)}
+    q = set(expand_terms(terms(question))) - name_words
+    out = []
+    for c in claims:
+        if c.get("type") not in ("documented_fact", "estimate", "interpretation", "hypothesis"):
+            continue
+        words = set(terms(c.get("text", ""))) - name_words
+        if words and not (words & q):
+            out.append(c)
+    return out

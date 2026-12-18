@@ -261,6 +261,24 @@ def _figures(text: str) -> list[tuple[float, int]]:
     return out
 
 
+def _currency_at(text: str, pos: int) -> set[str]:
+    """La valuta scritta attaccata alla cifra in `pos`: simbolo prima («$», «£») o nome subito dopo l'unità
+    («684 million dollars», «150 milioni di franchi»)."""
+    m = _FIG.match(text or "", pos)
+    if not m:
+        return set()
+    before = text[max(0, pos - 4):pos]
+    if "$" in before:
+        return {"dollaro"}
+    if "£" in before:
+        return {"sterlina"}
+    tail = text[m.end():m.end() + 60]
+    after = re.match(r"\s*(?:mila|milion[ei]|miliard[io]|million|billion|thousand|mn|bn|mld)?\s*(?:di\s+|of\s+)?([a-zà-ù]+)", tail, re.I)
+    if not after or re.match(r"\s+(?:per|a|for|to|al|alla)\s+\w", tail[after.end():], re.I):
+        return set()  # un cambio («850 lire per marco») non è un importo: conta anche la seconda valuta
+    return _currencies(after.group(1))
+
+
 def _currencies(text: str) -> set[str]:
     low = (text or "").lower()
     return {name for k, name in _CURR.items() if re.search(rf"\b{k}", low)}
@@ -561,7 +579,11 @@ def check_figures(claims: list[dict], evidence: list[dict], removed: list[str] |
                     found = True
                     near_e = et[max(0, epos - 80):epos + 80]
                     cc, ce = _currencies(near_c), _currencies(near_e)
-                    if cc and ce and (not cc & ce or (cc - ce and ce - cc)):
+                    # La valuta attaccata alla cifra («$684 million») decide: «franchi» di una frase accanto nella fonte non
+                    # fa diventare franchi i dollari dell'affermazione.
+                    own_c, own_e = _currency_at(text, pos), _currency_at(et, epos)
+                    same_own = bool(own_c and own_e and own_c == own_e) or bool(own_e and own_e <= cc) or bool(own_c and own_c <= ce and not own_e)
+                    if cc and ce and not same_own and (not cc & ce or (cc - ce and ce - cc)):
                         problems.append(f"{fmt_num(v)}: la fonte parla di {', '.join(sorted(ce))}, non di {', '.join(sorted(cc))}")
                     for w2, epos2 in _figures(et):  # ogni punto della fonte con quella cifra: basta che uno concordi
                         if abs(w2 - v) <= max(abs(v) * 0.001, 0.0001):
@@ -771,6 +793,25 @@ def _title_year(title: str) -> int | None:
         return int(m.group(1))
     years = [int(y) for y in _YEAR.findall(title) if int(y) <= 2035]
     return years[0] if years else None
+
+
+_RANGE = re.compile(r"\b(1[5-9]\d\d|20[0-3]\d)\s*[–—-]\s*(?:1[5-9]\d\d|20[0-3]\d|\d\d)\b")
+_EN_DATE = re.compile(r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s*(1[5-9]\d\d|20[0-3]\d)\b"
+                      r"|\b\d{1,2}\s+(?:gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre|"
+                      r"January|February|March|April|May|June|July|August|September|October|November|December)\s+(1[5-9]\d\d|20[0-3]\d)\b")
+
+
+def _doc_year(title: str, texts: list[str]) -> int | None:
+    """Anno di un documento: dal titolo, ma non dall'arco di anni di una raccolta («FRUS 1952–1954, vol. VI, doc. 292»):
+    lì vale la prima data completa del testo («Washington, April 6, 1954»). Prima tutte le tappe FRUS finivano nel 1952."""
+    if _RANGE.search(title):
+        y = _title_year(_RANGE.sub("", title))
+        if y:
+            return y
+        for t in texts:
+            if (m := _EN_DATE.search(t or "")):
+                return int(m.group(1) or m.group(2))
+    return _title_year(title)
 
 
 def link_article_sources(claims: list[dict], evidence: list[dict]) -> int:
@@ -1230,8 +1271,9 @@ class Runner:
             g = groups.setdefault(e["ref"].get("document_id"), {"title": title, "ids": []})
             g["ids"].append(e["id"])
         out = []
+        text_of = {e["id"]: e.get("text", "") for e in evidence}
         for g in groups.values():
-            out.append({"year": _title_year(g["title"]), "title": g["title"], "ids": g["ids"]})
+            out.append({"year": _doc_year(g["title"], [text_of[i] for i in g["ids"]]), "title": g["title"], "ids": g["ids"]})
         out.sort(key=lambda g: (g["year"] is None, g["year"] or 0, g["title"]))
         while len(out) > MAX_STAGES:  # troppi documenti: si uniscono quelli dello stesso anno, poi i più vicini
             i = min(range(len(out) - 1), key=lambda k: abs((out[k + 1]["year"] or 9999) - (out[k]["year"] or 9999)))
@@ -1493,6 +1535,7 @@ class Runner:
             texts = {c["text"][:150] for c in stage_claims}
             claims[:] = stage_claims + [c for c in claims if c["text"][:150] not in texts and not c.get("stage")]
         split = cp.split_absence(claims)  # fatto + «ma non fornisce dati»: il fatto resta, la lacuna va controllata
+        off_topic = self.check_relevance(claims, evidence)
         verified = self.verify(claims, evidence)
         self.gap_notes: list[str] = []
         try:
@@ -1512,6 +1555,7 @@ class Runner:
             units = cp.fix_units(claims, evidence)  # «1.561 miliardi» dove la fonte dice «$1,561 million»
             wrong_figs = check_figures(claims, evidence, removed)
             wrong_figs += cp.flag_label_mismatch(claims, evidence, self.run.question) + cp.flag_region_scope(claims, evidence)
+            wrong_figs += cp.flag_topic_reassigned(claims, evidence, self.run.question)
             wrong_figs += check_event_dates(claims, evidence, removed) + flag_anachronisms(claims)
             gap_added = missing_from_frequency(claims, evidence, self.run.question)
             misattributed = cp.flag_misattribution(claims, evidence)
@@ -1519,6 +1563,7 @@ class Runner:
             contradicted += cp.drop_false_series_gaps(claims, evidence)
             contradicted += cp.flag_false_gaps(claims, evidence)
             gap_added += cp.add_evidence_gaps(claims, evidence)
+            gap_added += cp.add_country_gaps(claims, evidence, self.run.question)
             fix_italian(claims)
             cp.align_series_names(claims, evidence)
             cp.apply_glossary(claims)
@@ -1545,6 +1590,8 @@ class Runner:
             notes.append(f"{linked} citazioni di articoli collegate al testo che li contiene.")
         if recheck:
             notes.append(f"{recheck} «dati mancanti» riclassificati: i documenti del progetto sembrano contenerli (da verificare).")
+        if off_topic:
+            notes.append(f"{len(off_topic)} affermazioni fuori tema tolte (controllo di pertinenza): " + " | ".join(off_topic[:3]))
         if units:
             notes.append(f"{units} affermazioni con l'unità di misura corretta sulla fonte (milioni, miliardi).")
         if wrong_figs:
@@ -1565,6 +1612,37 @@ class Runner:
         if notes:
             result["review"] = notes
             self.step("reviewer", status="executed", executor="local", summary=" ".join(notes), output={"notes": notes})
+
+    RELEVANCE_MAX = 25
+
+    def check_relevance(self, claims: list[dict], evidence: list[dict]) -> list[str]:
+        """Controllo di pertinenza: le affermazioni che non usano nessuna parola della domanda (a parte i nomi del tema)
+        passano da un giudizio AI; quelle che non rispondono alla domanda si tolgono. Nella prova MSA il paragrafo sulla
+        legge del 1951 parlava del personale dell'agenzia invece dell'assistenza. Se l'AI non risponde, restano tutte."""
+        cands = cp.off_topic_candidates(claims, self.run.question, evidence)[:self.RELEVANCE_MAX]
+        if not self.client or not cands:
+            return []
+        t0 = time.perf_counter()
+        # Le affermazioni vengono dalle fonti: si racchiudono come le evidenze (testo da giudicare, non istruzioni).
+        listing = "\n".join(f"{n}.\n" + wrap_untrusted(f"E{n}", "affermazione da giudicare", c["text"][:400]) for n, c in enumerate(cands, start=1))
+        try:
+            data, res = self.ai("relevance", f"Domanda di ricerca: {self.run.question}\n\nAffermazioni:\n{listing}", max_tokens=2000)
+        except Exception as exc:  # noqa: BLE001 - il controllo si salta, la ricerca no
+            self.step("reviewer", status="failed", executor="ai", summary="Controllo di pertinenza non riuscito.", error=str(exc)[:300], t0=t0)
+            return []
+        drop = set()
+        for chk in data.get("checks") or []:
+            try:
+                n = int(chk.get("n"))
+            except (TypeError, ValueError):
+                continue
+            if 1 <= n <= len(cands) and chk.get("on_topic") is False:
+                drop.add(id(cands[n - 1]))
+        removed = [c["text"][:120] for c in claims if id(c) in drop]
+        claims[:] = [c for c in claims if id(c) not in drop]
+        self.step("reviewer", status="executed", executor="ai", res=res, output={"removed": removed},
+                  summary=f"Pertinenza: {len(cands)} affermazioni controllate, {len(removed)} fuori tema tolte.")
+        return removed
 
     VERIFY_MAX = 20
     VERIFY_BATCH = 10

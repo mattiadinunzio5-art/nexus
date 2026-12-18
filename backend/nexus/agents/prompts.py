@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from ..research.safety import UNTRUSTED_POLICY
 
+LEXICON = """Lessico delle fonti in inglese: «In addition», «besides», «on top of» = IN PIÙ (non compreso nel totale citato prima);
+«requirements», «request», «estimated needs» = fabbisogni o richieste di bilancio, non stanziamenti; «obligated»,
+«obligations» (fondi) = impegnati, impegni; «European Defence Community (EDC)» = Comunità europea di difesa (CED).
+L'anno fiscale (FY) di una cifra è quello scritto nella fonte o della data del documento, non quello della raccolta.
+"""
+
 CLAIM_FORMAT = """Rispondi SOLO con un oggetto JSON:
 {"claims": [{"text": "...", "type": "documented_fact|interpretation|hypothesis|estimate|missing", "evidence": ["E1", ...], "note": "..."}],
  "notes": "..."}
@@ -31,7 +37,7 @@ Non inventare fonti, autori, date, numeri o citazioni. Usa solo gli id di eviden
 
 BASE = f"""Sei un agente di ricerca della piattaforma NEXUS (ricerca storica e finanziaria).
 Scrivi in italiano. {UNTRUSTED_POLICY}
-"""
+{LEXICON}"""
 
 ROLES = {
     "planner": BASE + """Ruolo: PLANNER. Scomponi la domanda in sotto-domande e query di ricerca per l'archivio locale.
@@ -55,6 +61,11 @@ mancanti che invece le evidenze contengono. Per ogni cifra controlla a che cosa 
 frase che la introduce, unità million/billion): se l'affermazione la attribuisce a un altro programma, fondo, scopo o
 beneficiario, segnalalo citando l'evidenza. Ogni critica è un'affermazione di tipo interpretation o hypothesis che cita le
 evidenze pertinenti.\n""" + CLAIM_FORMAT,
+    "relevance": BASE + """Ruolo: CONTROLLO DI PERTINENZA. Ricevi una domanda di ricerca e delle affermazioni numerate tratte dalle fonti.
+Per ognuna decidi se aiuta a rispondere alla domanda (anche come contesto necessario: la legge che istituisce il programma,
+le cifre del programma, i paesi e le imprese della domanda) oppure se parla d'altro (es. regole sul personale, stipendi,
+procedure amministrative interne quando la domanda chiede contratti e impatto sulle imprese).
+Rispondi SOLO con JSON: {"checks": [{"n": 1, "on_topic": true, "reason": "breve"}]}. Nel dubbio, on_topic true.\n""",
     "verifier": BASE + """Ruolo: VERIFICATORE. Ricevi affermazioni numerate, ciascuna con il testo delle evidenze che cita.
 Per ognuna controlla parola per parola se le evidenze la sostengono ESATTAMENTE:
 - date: giorno, mese e anno giusti, e l'evento giusto per quella data (es. riallineamento il 13, sospensione il 17);
@@ -112,6 +123,7 @@ Se la domanda chiede impegni, condizioni o obiettivi e un'evidenza li elenca con
 primario, debito, privatizzazioni, crescita di M2), riportali tutti in un'affermazione documentata con quelle cifre.
 Per le date degli eventi chiave usa la fonte primaria (es. una relazione ufficiale) e non un'enciclopedia; se la fonte
 primaria data un evento, quel fatto va nel rapporto come documentato.
+Niente giudizi d'impatto («significativo», «rilevante», «decisivo») senza cifre d'impatto nelle affermazioni.
 Aggiungi nel campo "notes" un abstract di 3-5 frasi su ciò che le fonti dimostrano, con le sole cifre delle affermazioni;
 i limiti e i dati mancanti NON vanno nell'abstract ma nelle affermazioni 'missing'.
 Puoi proporre relazioni per il Knowledge Graph SOLO tra entità elencate, nel campo

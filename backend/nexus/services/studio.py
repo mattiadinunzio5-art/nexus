@@ -439,6 +439,14 @@ def check(db: Session, user: User, report_id: int) -> ReportCheck:
 _AMOUNT = re.compile(r"(\d+(?:[.,]\d+)?)\s*(miliardi|milioni|billion|million)\s+(?:di\s+)?(dollari|lire|ecu|marchi|sterline|dollars|pounds)", re.I)
 
 
+def _no_critiques(run) -> str:
+    """Controargomentazioni senza obiezioni (tutte già nel rapporto o nei Limiti): si dice perché, invece di lasciare la
+    sezione vuota (nel rapporto 19 compariva «None»)."""
+    ran = any(st.agent == "skeptic" and st.status == "executed" for st in run.steps)
+    return ("- La controanalisi non ha sollevato obiezioni oltre a quelle già riportate: i punti incerti sono nei Limiti."
+            if ran else "- Controanalisi non eseguita: nessuna obiezione da riportare.")
+
+
 def figure_conflicts(text: str) -> list[str]:
     """Importi della stessa unità (es. «miliardi di dollari») con valori diversi nel testo: vanno spiegati o scelti.
 
@@ -460,7 +468,8 @@ def figure_conflicts(text: str) -> list[str]:
     return out
 
 
-_EXPLAIN = re.compile(r"differenz|discrepan|divergen|non coincid|stime divers|cifre divers|fonti divers|mentre (?:secondo|per)|"
+_EXPLAIN = re.compile(r"di cui|of which|in più|oltre ai|in addition|una parte|quota|su un totale|"
+                      r"differenz|discrepan|divergen|non coincid|stime divers|cifre divers|fonti divers|mentre (?:secondo|per)|"
                       r"a seconda|includ|esclud|al netto|al lordo|prezzi correnti|prezzi costanti|nominal|reale|differ|whereas", re.I)
 
 
@@ -1291,7 +1300,7 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
         "evidence": _evidence_list(run.evidence, source_of, cite),
         "counterarguments": "\n".join(
             [x for c in res.get("critiques", []) if c.get("type") != "missing" and (x := critique_line(c))]
-            + [f"- [Controllo automatico] {x}" for x in res.get("limitations", [])]),
+            + [f"- [Controllo automatico] {x}" for x in res.get("limitations", [])]) or _no_critiques(run),
         "conclusions": _conclusions(res, claims, cite),
         "limitations": "\n".join([f"- [Dato mancante] {c['text']}" for c in claims if c["type"] == "missing"] +
                                   [f"- [Dato mancante, dichiarato dall'analisi] {c['text']}" for c in claims
