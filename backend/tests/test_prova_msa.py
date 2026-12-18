@@ -274,3 +274,53 @@ def test_research_brings_the_passage_with_the_offshore_figures(client):
     run = client.post("/api/research/runs", json={"question": Q, "document_ids": [d["id"]]}).json()
     ev = client.get(f"/api/research/runs/{run['id']}").json().get("evidence") or run.get("evidence") or []
     assert any("$450 million" in e.get("text", "") for e in ev)
+
+
+# --- Terza prova (War Room 48) ------------------------------------------------------------------------------------
+
+def test_dollar_figure_is_not_read_as_francs_from_the_next_sentence():
+    from nexus.agents.workflow import check_figures
+
+    src = ("By June 1952 off-shore procurement contracts totalled $684 million. The French budget provided 150 billion francs "
+           "for the forces in Indochina.")
+    ev = [{"id": "S1", "kind": "passage", "label": "Survey of Current Business", "text": src}]
+    cl = [{"type": "documented_fact", "evidence": ["S1"], "text": "A giugno 1952 i contratti OSP ammontavano a 684 milioni di dollari."}]
+    check_figures(cl, ev)
+    assert cl[0]["type"] == "documented_fact"
+
+
+def test_stage_year_comes_from_the_document_date_not_the_volume_range():
+    from nexus.agents.workflow import Runner
+
+    ev = [{"id": "E1", "kind": "passage", "label": "FRUS 1952–1954, vol. VI, parte 1, doc. 292, p. 1", "ref": {"document_id": 1},
+           "doc_title": "FRUS 1952–1954, vol. VI, parte 1, doc. 292: riunione sul programma", "text": "Washington, April 6, 1954. Present: ..."},
+          {"id": "E2", "kind": "passage", "label": "Mutual Security Act of 1951, p. 1", "ref": {"document_id": 2},
+           "doc_title": "Mutual Security Act of 1951", "text": "An Act to maintain the security..."}]
+    years = {st["title"][:4]: st["year"] for st in Runner.stages(ev)}
+    assert years == {"FRUS": 1954, "Mutu": 1951}
+
+
+def test_missing_country_amounts_are_declared_when_the_question_asks_what_sources_cannot_establish():
+    q = Q.replace("?", ": importi dei contratti per paese e che cosa le fonti non permettono di stabilire?")
+    claims = [{"type": "documented_fact", "evidence": ["E1"], "text": "Francia e Italia ricevettero circa due terzi dei 450 milioni di dollari."}]
+    assert cp.add_country_gaps(claims, EV, q) == 2
+    gaps = [c["text"] for c in claims if c["type"] == "missing"]
+    assert gaps == ["Le fonti raccolte non indicano importi di Offshore Procurement per Germania occidentale.",
+                    "Le fonti raccolte non indicano importi di Offshore Procurement per Regno Unito."]
+    assert cp.add_country_gaps(claims, EV, q) == 0
+
+
+def test_empty_counterarguments_say_why_and_part_of_total_is_not_a_conflict():
+    from types import SimpleNamespace as N
+
+    from nexus.services.studio import _no_critiques, figure_conflicts
+
+    assert "non ha sollevato obiezioni" in _no_critiques(N(steps=[N(agent="skeptic", status="executed")]))
+    assert "non eseguita" in _no_critiques(N(steps=[]))
+    assert figure_conflicts("A giugno 1952 i contratti erano 684 milioni di dollari, di cui circa 600 milioni di dollari con fondi MSA.") == []
+
+
+def test_european_defence_community_in_italian():
+    g = [{"type": "interpretation", "text": "La European Defence Community (EDC) non fu ratificata."}]
+    cp.apply_glossary(g)
+    assert g[0]["text"] == "La Comunità europea di difesa (CED) non fu ratificata."

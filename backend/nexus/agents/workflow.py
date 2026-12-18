@@ -261,6 +261,24 @@ def _figures(text: str) -> list[tuple[float, int]]:
     return out
 
 
+def _currency_at(text: str, pos: int) -> set[str]:
+    """La valuta scritta attaccata alla cifra in `pos`: simbolo prima («$», «£») o nome subito dopo l'unità
+    («684 million dollars», «150 milioni di franchi»)."""
+    m = _FIG.match(text or "", pos)
+    if not m:
+        return set()
+    before = text[max(0, pos - 4):pos]
+    if "$" in before:
+        return {"dollaro"}
+    if "£" in before:
+        return {"sterlina"}
+    tail = text[m.end():m.end() + 60]
+    after = re.match(r"\s*(?:mila|milion[ei]|miliard[io]|million|billion|thousand|mn|bn|mld)?\s*(?:di\s+|of\s+)?([a-zà-ù]+)", tail, re.I)
+    if not after or re.match(r"\s+(?:per|a|for|to|al|alla)\s+\w", tail[after.end():], re.I):
+        return set()  # un cambio («850 lire per marco») non è un importo: conta anche la seconda valuta
+    return _currencies(after.group(1))
+
+
 def _currencies(text: str) -> set[str]:
     low = (text or "").lower()
     return {name for k, name in _CURR.items() if re.search(rf"\b{k}", low)}
@@ -561,7 +579,11 @@ def check_figures(claims: list[dict], evidence: list[dict], removed: list[str] |
                     found = True
                     near_e = et[max(0, epos - 80):epos + 80]
                     cc, ce = _currencies(near_c), _currencies(near_e)
-                    if cc and ce and (not cc & ce or (cc - ce and ce - cc)):
+                    # La valuta attaccata alla cifra («$684 million») decide: «franchi» di una frase accanto nella fonte non
+                    # fa diventare franchi i dollari dell'affermazione.
+                    own_c, own_e = _currency_at(text, pos), _currency_at(et, epos)
+                    same_own = bool(own_c and own_e and own_c == own_e) or bool(own_e and own_e <= cc) or bool(own_c and own_c <= ce and not own_e)
+                    if cc and ce and not same_own and (not cc & ce or (cc - ce and ce - cc)):
                         problems.append(f"{fmt_num(v)}: la fonte parla di {', '.join(sorted(ce))}, non di {', '.join(sorted(cc))}")
                     for w2, epos2 in _figures(et):  # ogni punto della fonte con quella cifra: basta che uno concordi
                         if abs(w2 - v) <= max(abs(v) * 0.001, 0.0001):
@@ -771,6 +793,25 @@ def _title_year(title: str) -> int | None:
         return int(m.group(1))
     years = [int(y) for y in _YEAR.findall(title) if int(y) <= 2035]
     return years[0] if years else None
+
+
+_RANGE = re.compile(r"\b(1[5-9]\d\d|20[0-3]\d)\s*[–—-]\s*(?:1[5-9]\d\d|20[0-3]\d|\d\d)\b")
+_EN_DATE = re.compile(r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s*(1[5-9]\d\d|20[0-3]\d)\b"
+                      r"|\b\d{1,2}\s+(?:gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre|"
+                      r"January|February|March|April|May|June|July|August|September|October|November|December)\s+(1[5-9]\d\d|20[0-3]\d)\b")
+
+
+def _doc_year(title: str, texts: list[str]) -> int | None:
+    """Anno di un documento: dal titolo, ma non dall'arco di anni di una raccolta («FRUS 1952–1954, vol. VI, doc. 292»):
+    lì vale la prima data completa del testo («Washington, April 6, 1954»). Prima tutte le tappe FRUS finivano nel 1952."""
+    if _RANGE.search(title):
+        y = _title_year(_RANGE.sub("", title))
+        if y:
+            return y
+        for t in texts:
+            if (m := _EN_DATE.search(t or "")):
+                return int(m.group(1) or m.group(2))
+    return _title_year(title)
 
 
 def link_article_sources(claims: list[dict], evidence: list[dict]) -> int:
@@ -1230,8 +1271,9 @@ class Runner:
             g = groups.setdefault(e["ref"].get("document_id"), {"title": title, "ids": []})
             g["ids"].append(e["id"])
         out = []
+        text_of = {e["id"]: e.get("text", "") for e in evidence}
         for g in groups.values():
-            out.append({"year": _title_year(g["title"]), "title": g["title"], "ids": g["ids"]})
+            out.append({"year": _doc_year(g["title"], [text_of[i] for i in g["ids"]]), "title": g["title"], "ids": g["ids"]})
         out.sort(key=lambda g: (g["year"] is None, g["year"] or 0, g["title"]))
         while len(out) > MAX_STAGES:  # troppi documenti: si uniscono quelli dello stesso anno, poi i più vicini
             i = min(range(len(out) - 1), key=lambda k: abs((out[k + 1]["year"] or 9999) - (out[k]["year"] or 9999)))
@@ -1519,6 +1561,7 @@ class Runner:
             contradicted += cp.drop_false_series_gaps(claims, evidence)
             contradicted += cp.flag_false_gaps(claims, evidence)
             gap_added += cp.add_evidence_gaps(claims, evidence)
+            gap_added += cp.add_country_gaps(claims, evidence, self.run.question)
             fix_italian(claims)
             cp.align_series_names(claims, evidence)
             cp.apply_glossary(claims)

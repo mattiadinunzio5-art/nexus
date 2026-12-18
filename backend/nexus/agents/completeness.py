@@ -387,6 +387,7 @@ _GLOSSARY = [
     (r"\b([Ss]ull|[Dd]ell|[Aa]ll|[Nn]ell|[Ll])['’]Euratom \(EDC\)",
      lambda m: {"sull": "sulla", "dell": "della", "all": "alla", "nell": "nella", "l": "la"}[m.group(1).lower()] + " Comunità europea di difesa (CED)"),
     (r"\bEuratom \(EDC\)", "Comunità europea di difesa (CED)"), (r"\(EDC\)", "(CED)"),
+    (r"\bEuropean Defen[cs]e Community\b", "Comunità europea di difesa"),
 ]
 
 
@@ -844,3 +845,39 @@ def dedupe_by_figures(claims: list[dict]) -> int:
         twin["evidence"] = ev
     claims[:] = out
     return removed
+
+
+_GAP_Q = re.compile(r"non permett\w* di stabilire|che cosa (?:le fonti )?non|cosa manca|lacun|per paese", re.I)
+_Q_COUNTRY = [("Italia", r"\bItal(?:ia|y|ian)"), ("Francia", r"\bFran(?:cia|ce|ch)"),
+              ("Germania occidentale", r"\bGerman(?:ia|y)|West German|Repubblica federale|Federal Republic"),
+              ("Regno Unito", r"\bRegno Unito|United Kingdom|\bU\.?K\.?\b|Britain|British|britannic"),
+              ("Belgio", r"\bBelgi"), ("Paesi Bassi", r"Paesi Bassi|Netherlands|Dutch"), ("Danimarca", r"Danimarca|Denmark"),
+              ("Norvegia", r"Norvegia|Norway"), ("Grecia", r"Grecia|Greece"), ("Turchia", r"Turchia|Turkey")]
+
+
+def add_country_gaps(claims: list[dict], evidence: list[dict], question: str) -> int:
+    """La domanda chiede importi per paese e che cosa le fonti non permettono di stabilire: per ogni paese della domanda
+    senza un importo né nelle affermazioni né in una frase delle fonti sul tema, si aggiunge il dato mancante. Nella prova
+    MSA i Limiti non dicevano che mancavano gli importi OSP per Germania occidentale e Regno Unito."""
+    if not _GAP_Q.search(question or ""):
+        return 0
+    asked = [(name, rx) for name, rx in _Q_COUNTRY if re.search(rx, question or "", re.I)]
+    phrases = key_phrases(question, evidence)
+    topic = next((ph for ph in _PHRASE.findall(question or "") if not _NOT_TOPIC.match(ph) and _PROGRAM.search(ph)), "")
+    money = re.compile(r"\$\s?\d|\d[\d.,\s]*\s?(?:million|billion|milion|miliard)", re.I)
+    added = 0
+    for name, rx in asked:
+        if any(c.get("type") in _FACT_TYPES + ("to_verify",) and re.search(rx, c.get("text", ""), re.I) and money.search(c.get("text", ""))
+               for c in claims):
+            continue
+        if any(c.get("type") == "missing" and re.search(rx, c.get("text", ""), re.I) for c in claims):
+            continue
+        if phrases and any(re.search(rx, s, re.I) and money.search(s)
+                           for e in evidence if e.get("kind") == "passage" for s in key_sentences(e.get("text", ""), phrases)):
+            continue  # una fonte dà un importo sul tema per quel paese: non è una lacuna
+        what = f"di {topic}" if topic else "del tema della domanda"
+        claims.append({"type": "missing", "evidence": [], "support": "none", "coverage": 0.0,
+                       "text": f"Le fonti raccolte non indicano importi {what} per {name}.",
+                       "note": "Lacuna aggiunta in automatico: nessuna affermazione né frase delle fonti dà un importo per questo paese."})
+        added += 1
+    return added
