@@ -1535,6 +1535,7 @@ class Runner:
             texts = {c["text"][:150] for c in stage_claims}
             claims[:] = stage_claims + [c for c in claims if c["text"][:150] not in texts and not c.get("stage")]
         split = cp.split_absence(claims)  # fatto + «ma non fornisce dati»: il fatto resta, la lacuna va controllata
+        off_topic = self.check_relevance(claims, evidence)
         verified = self.verify(claims, evidence)
         self.gap_notes: list[str] = []
         try:
@@ -1554,6 +1555,7 @@ class Runner:
             units = cp.fix_units(claims, evidence)  # «1.561 miliardi» dove la fonte dice «$1,561 million»
             wrong_figs = check_figures(claims, evidence, removed)
             wrong_figs += cp.flag_label_mismatch(claims, evidence, self.run.question) + cp.flag_region_scope(claims, evidence)
+            wrong_figs += cp.flag_topic_reassigned(claims, evidence, self.run.question)
             wrong_figs += check_event_dates(claims, evidence, removed) + flag_anachronisms(claims)
             gap_added = missing_from_frequency(claims, evidence, self.run.question)
             misattributed = cp.flag_misattribution(claims, evidence)
@@ -1588,6 +1590,8 @@ class Runner:
             notes.append(f"{linked} citazioni di articoli collegate al testo che li contiene.")
         if recheck:
             notes.append(f"{recheck} «dati mancanti» riclassificati: i documenti del progetto sembrano contenerli (da verificare).")
+        if off_topic:
+            notes.append(f"{len(off_topic)} affermazioni fuori tema tolte (controllo di pertinenza): " + " | ".join(off_topic[:3]))
         if units:
             notes.append(f"{units} affermazioni con l'unità di misura corretta sulla fonte (milioni, miliardi).")
         if wrong_figs:
@@ -1608,6 +1612,37 @@ class Runner:
         if notes:
             result["review"] = notes
             self.step("reviewer", status="executed", executor="local", summary=" ".join(notes), output={"notes": notes})
+
+    RELEVANCE_MAX = 25
+
+    def check_relevance(self, claims: list[dict], evidence: list[dict]) -> list[str]:
+        """Controllo di pertinenza: le affermazioni che non usano nessuna parola della domanda (a parte i nomi del tema)
+        passano da un giudizio AI; quelle che non rispondono alla domanda si tolgono. Nella prova MSA il paragrafo sulla
+        legge del 1951 parlava del personale dell'agenzia invece dell'assistenza. Se l'AI non risponde, restano tutte."""
+        cands = cp.off_topic_candidates(claims, self.run.question, evidence)[:self.RELEVANCE_MAX]
+        if not self.client or not cands:
+            return []
+        t0 = time.perf_counter()
+        # Le affermazioni vengono dalle fonti: si racchiudono come le evidenze (testo da giudicare, non istruzioni).
+        listing = "\n".join(f"{n}.\n" + wrap_untrusted(f"E{n}", "affermazione da giudicare", c["text"][:400]) for n, c in enumerate(cands, start=1))
+        try:
+            data, res = self.ai("relevance", f"Domanda di ricerca: {self.run.question}\n\nAffermazioni:\n{listing}", max_tokens=2000)
+        except Exception as exc:  # noqa: BLE001 - il controllo si salta, la ricerca no
+            self.step("reviewer", status="failed", executor="ai", summary="Controllo di pertinenza non riuscito.", error=str(exc)[:300], t0=t0)
+            return []
+        drop = set()
+        for chk in data.get("checks") or []:
+            try:
+                n = int(chk.get("n"))
+            except (TypeError, ValueError):
+                continue
+            if 1 <= n <= len(cands) and chk.get("on_topic") is False:
+                drop.add(id(cands[n - 1]))
+        removed = [c["text"][:120] for c in claims if id(c) in drop]
+        claims[:] = [c for c in claims if id(c) not in drop]
+        self.step("reviewer", status="executed", executor="ai", res=res, output={"removed": removed},
+                  summary=f"Pertinenza: {len(cands)} affermazioni controllate, {len(removed)} fuori tema tolte.")
+        return removed
 
     VERIFY_MAX = 20
     VERIFY_BATCH = 10

@@ -154,7 +154,9 @@ def test_missed_offshore_figures_are_found_once_and_not_when_reported():
     missed = cp.missed_key_sentences(EV, Q, [{"text": "Il programma OSP iniziò nel 1952."}])
     assert len(missed) == 1 and missed[0][0] == "E1"
     assert "two-thirds of the total of $450 million" in missed[0][1] and "$180 million" in missed[0][1]
-    assert cp.missed_key_sentences(EV, Q, [{"text": "Circa due terzi dei 450 milioni andarono a Francia e Italia."}]) == []
+    assert cp.missed_key_sentences(EV, Q, [{"text": "Circa due terzi dei 450 milioni di Offshore Procurement andarono a Francia e Italia."}]) == []
+    # La stessa cifra senza il tema non conta come riportata: la frase della fonte resta da trasformare in affermazione.
+    assert len(cp.missed_key_sentences(EV, Q, [{"text": "Circa due terzi dei 450 milioni andarono a Francia e Italia."}])) == 1
 
 
 def test_minesweepers_translation():
@@ -324,3 +326,41 @@ def test_european_defence_community_in_italian():
     g = [{"type": "interpretation", "text": "La European Defence Community (EDC) non fu ratificata."}]
     cp.apply_glossary(g)
     assert g[0]["text"] == "La Comunità europea di difesa (CED) non fu ratificata."
+
+
+D507B = ("An amount of $500 million is to be made available to French Government from funds voted by Congress for fiscal year "
+         "1952 under Mutual Security Act, as follows: (A) $170 million economic aid; (B) $100 million for the budget; "
+         "(C) $30 million for raw materials; (D) $200 million for off-shore purchase of military equipment for Indochina. "
+         "The French accepted the offer.")
+
+
+def test_breakdown_with_offshore_item_is_brought_in_and_reassigned_figure_is_flagged():
+    ev = EV + [{"id": "E4", "kind": "passage", "label": "FRUS d507", "text": D507B}]
+    wrong = {"type": "documented_fact", "evidence": ["E4"],
+             "text": "Gli Stati Uniti decisero di erogare alla Francia un finanziamento di 200 milioni di dollari per sostenere la bilancia dei pagamenti."}
+    missed = cp.missed_key_sentences(ev, Q, [wrong, {"text": "Due terzi dei 450 milioni di Offshore Procurement a Francia e Italia."}])
+    assert any(eid == "E4" and "(A) $170 million" in s and "(D) $200 million" in s for eid, s in missed)
+    assert cp.flag_topic_reassigned([wrong], ev, Q) == 1 and wrong["type"] == "to_verify" and "offshore procurement" in wrong["note"]
+    ok = {"type": "documented_fact", "evidence": ["E4"], "text": "Dei 500 milioni, 200 erano per acquisti off-shore di armi per l'Indocina."}
+    aid = {"type": "documented_fact", "evidence": ["E4"], "text": "170 milioni erano aiuto economico alla Francia."}
+    assert cp.flag_topic_reassigned([ok, aid], ev, Q) == 0
+
+
+def test_off_topic_claims_go_to_the_relevance_judge_and_are_removed():
+    from types import SimpleNamespace
+
+    from nexus.agents.workflow import Runner
+
+    claims = [{"type": "documented_fact", "evidence": [], "text": "Il personale della Mutual Security Agency doveva essere almeno del 10% inferiore, con retribuzioni fino al grado 15."},
+              {"type": "documented_fact", "evidence": [], "text": "Francia e Italia ricevettero due terzi dei contratti di Offshore Procurement."}]
+    assert cp.off_topic_candidates(claims, Q, EV) == [claims[0]]
+
+    class Fake:
+        def complete(self, system, user, max_tokens=4000):
+            assert "personale" in user and "Francia e Italia" not in user
+            return SimpleNamespace(text='{"checks": [{"n": 1, "on_topic": false, "reason": "personale"}]}')
+
+    r = Runner.__new__(Runner)
+    r.client, r.run = Fake(), SimpleNamespace(question=Q)
+    r.step = lambda *a, **k: None
+    assert len(r.check_relevance(claims, EV)) == 1 and [c["text"][:6] for c in claims] == ["Franci"]

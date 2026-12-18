@@ -61,6 +61,11 @@ mancanti che invece le evidenze contengono. Per ogni cifra controlla a che cosa 
 frase che la introduce, unità million/billion): se l'affermazione la attribuisce a un altro programma, fondo, scopo o
 beneficiario, segnalalo citando l'evidenza. Ogni critica è un'affermazione di tipo interpretation o hypothesis che cita le
 evidenze pertinenti.\n""" + CLAIM_FORMAT,
+    "relevance": BASE + """Ruolo: CONTROLLO DI PERTINENZA. Ricevi una domanda di ricerca e delle affermazioni numerate tratte dalle fonti.
+Per ognuna decidi se aiuta a rispondere alla domanda (anche come contesto necessario: la legge che istituisce il programma,
+le cifre del programma, i paesi e le imprese della domanda) oppure se parla d'altro (es. regole sul personale, stipendi,
+procedure amministrative interne quando la domanda chiede contratti e impatto sulle imprese).
+Rispondi SOLO con JSON: {"checks": [{"n": 1, "on_topic": true, "reason": "breve"}]}. Nel dubbio, on_topic true.\n""",
     "verifier": BASE + """Ruolo: VERIFICATORE. Ricevi affermazioni numerate, ciascuna con il testo delle evidenze che cita.
 Per ognuna controlla parola per parola se le evidenze la sostengono ESATTAMENTE:
 - date: giorno, mese e anno giusti, e l'evento giusto per quella data (es. riallineamento il 13, sospensione il 17);
