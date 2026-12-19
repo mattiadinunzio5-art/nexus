@@ -364,3 +364,13 @@ def test_off_topic_claims_go_to_the_relevance_judge_and_are_removed():
     r.client, r.run = Fake(), SimpleNamespace(question=Q)
     r.step = lambda *a, **k: None
     assert len(r.check_relevance(claims, EV)) == 1 and [c["text"][:6] for c in claims] == ["Franci"]
+
+
+def test_hyphenated_topic_and_these_contracts_are_not_flagged():
+    scb = ("Half of the offshore-procurement contracts—which reached a total of $684 million by the end of June 1952—were placed "
+           "in France, with Italy and the United Kingdom receiving the next largest amounts. About $600 million of these contracts "
+           "is being financed from funds appropriated for the 1952 mutual-security program.")
+    ev = EV + [{"id": "S1", "kind": "passage", "label": "Survey of Current Business", "text": scb}]
+    claims = [{"type": "documented_fact", "evidence": ["S1"], "text": "Il totale dei contratti di offshore procurement ammontava a 684 milioni di dollari entro il 30 giugno 1952."},
+              {"type": "documented_fact", "evidence": ["S1"], "text": "Circa 600 milioni dei contratti di offshore procurement erano finanziati con fondi del programma del 1952."}]
+    assert cp.flag_label_mismatch(claims, ev, Q) == 0

@@ -611,8 +611,9 @@ def key_phrases(question: str, evidence: list[dict]) -> list[set[str]]:
 
 
 def _has(forms: set[str], text: str) -> bool:
-    flat = _flat(text)
-    return any(re.search(rf"(?<!\w){re.escape(f)}(?!\w)", flat) for f in forms)
+    # Due letture del trattino: «off-shore» = «offshore», ma «offshore-procurement» = «offshore procurement».
+    flats = (_flat(text), re.sub(r"\s+", " ", re.sub(r"(?<=\w)-(?=\w)", " ", (text or "").lower())))
+    return any(re.search(rf"(?<!\w){re.escape(f)}(?!\w)", flat) for f in forms for flat in flats)
 
 
 def _sentence_bounds(text: str, pos: int) -> tuple[int, int]:
@@ -628,7 +629,7 @@ def _sentence_bounds(text: str, pos: int) -> tuple[int, int]:
     return start, nxt
 
 
-def figure_context(text: str, pos: int) -> tuple[str, bool]:
+def figure_context(text: str, pos: int, anaphora: bool = False) -> tuple[str, bool]:
     """Il testo che dice a che cosa si riferisce la cifra in `pos`: per una tabella (riga con più numeri, o celle su righe
     brevi) il titolo sopra la tabella, le intestazioni e la riga; per la prosa la frase. Restituisce (testo, è_tabella)."""
     ls = text.rfind("\n", 0, pos) + 1
@@ -645,6 +646,8 @@ def figure_context(text: str, pos: int) -> tuple[str, bool]:
                                or (len(ln.strip()) <= 60 and nums and (len(toks) <= 3 or nums / len(toks) >= 0.5)))
     if not tabular(line):
         a, b = _sentence_bounds(text, pos)
+        if anaphora and a > 0 and re.search(r"\b(?:these|this|such|those|said|questi|queste|tali)\b", text[a:b], re.I):
+            a = _sentence_bounds(text, a - 1)[0]  # «About $600 million of these contracts»: i contratti della frase prima
         return text[a:b], False
     lines = text[:ls].split("\n")[:-1] if ls else []
     heads, caption = [], ""
@@ -698,7 +701,7 @@ def flag_label_mismatch(claims: list[dict], evidence: list[dict], question: str)
         figs = [v for v in _claim_values(text) if max(v) >= 10][:6]
         if not named or not cited or not figs:
             continue
-        contexts = [figure_context(e.get("text", ""), m.start()) for v in figs for e in cited for m in _source_hits(e.get("text", ""), v)]
+        contexts = [figure_context(e.get("text", ""), m.start(), anaphora=True) for v in figs for e in cited for m in _source_hits(e.get("text", ""), v)]
         if not contexts:
             continue  # cifre non trovate: lo segnala check_figures
         if any(_has(f, ctx) or (not table and f in own and any(x in titles for x in f)) for f in named for ctx, table in contexts):
