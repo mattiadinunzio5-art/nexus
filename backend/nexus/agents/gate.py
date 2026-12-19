@@ -34,6 +34,7 @@ _SPECULATION = re.compile(r"\b(?:è plausibile che|è probabile che|è possibile
                           r"verosimilmente|con ogni probabilità|avrebber[oa] potuto|suggerisc\w* che|lascia(?:no)? supporre|"
                           r"must have been|would (?:include|have)|probably|presumably)\b", re.I)
 _FRACTIONS = (0.5, 1 / 3, 2 / 3, 0.25, 0.75, 0.1, 0.2)
+_DATELINE = re.compile(r"\s*(?:[A-Z][A-Za-z .]{2,40},\s+)?(?:" + "|".join(_EN_MONTHS) + r")\s+\d{1,2},\s*(?:1[5-9]\d\d|20\d\d)")
 
 
 def _sentences_around(text: str, pos: int) -> str:
@@ -126,7 +127,8 @@ def check(claim: dict, evidence: dict[str, dict], forms: list[set[str]]) -> str 
             return "la prima cifra non compare nelle fonti citate"
     else:
         windows = [(e.get("text", ""), e.get("text", "")) for e in cited]  # senza cifre: basta la fonte intera
-    heads = [e.get("text", "")[:300] + " " + str(e.get("doc_title") or "") for e in cited]  # la data del documento
+    # La data del documento: il titolo o la riga d'intestazione («Washington, November 25, 1953»), non una frase qualsiasi.
+    heads = [str(e.get("doc_title") or "") + " " + (m.group(0) if (m := _DATELINE.match(e.get("text", ""))) else "") for e in cited]
     best = None
     for w, core in windows:
         nums = _numbers(w)
