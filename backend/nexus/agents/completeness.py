@@ -941,6 +941,10 @@ def flag_topic_reassigned(claims: list[dict], evidence: list[dict], question: st
     return flagged
 
 
+_ELSEWHERE = re.compile(r"\bCorea\b|\bKorea|\bGiappone\b|\bAmerica latina\b|Repubbliche americane|\bAsia\b|\bAfrica\b|Vicino Oriente|Medio Oriente|"
+                        r"\bIndia\b|\bPakistan\b|\bFormosa\b|\bFilippine\b", re.I)
+
+
 def off_topic_candidates(claims: list[dict], question: str, evidence: list[dict]) -> list[dict]:
     """Affermazioni senza nessuna parola della domanda, a parte i nomi propri del tema (che compaiono anche nei paragrafi
     fuori tema: il personale della Mutual Security Agency). Le giudica poi il controllo di pertinenza."""
@@ -955,7 +959,8 @@ def off_topic_candidates(claims: list[dict], question: str, evidence: list[dict]
         if c.get("type") not in ("documented_fact", "estimate", "interpretation", "hypothesis"):
             continue
         words = set(terms(c.get("text", ""))) - name_words
-        if words and not (words & q):
+        elsewhere = _ELSEWHERE.search(c.get("text", "")) and not _ELSEWHERE.search(question or "")
+        if (words and not (words & q)) or elsewhere:  # o un'area che la domanda non nomina (la ricostruzione in Corea)
             out.append(c)
     return out
 
@@ -1325,8 +1330,8 @@ def fix_program_names(claims: list[dict], evidence: list[dict]) -> int:
     («Mutual Security Act»)."""
     import difflib
 
-    names = {m.group(0) for e in evidence if e.get("kind") == "passage" for m in _PHRASE.finditer(e.get("text", ""))
-             if _PROGRAM.search(m.group(0))}
+    names = {re.sub(r"^(?:The|A|An)\s+", "", m.group(0)) for e in evidence if e.get("kind") == "passage"
+             for m in _PHRASE.finditer(e.get("text", "")) if _PROGRAM.search(m.group(0))}
     if not names:
         return 0
     low = {n.lower(): n for n in names}

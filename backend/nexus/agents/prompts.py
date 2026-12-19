@@ -68,7 +68,8 @@ Rispondi SOLO con JSON: {"items": [{"n": 1, "text": "frase in italiano"}]}.\n"""
     "relevance": BASE + """Ruolo: CONTROLLO DI PERTINENZA. Ricevi una domanda di ricerca e delle affermazioni numerate tratte dalle fonti.
 Per ognuna decidi se aiuta a rispondere alla domanda (anche come contesto necessario: la legge che istituisce il programma,
 le cifre del programma, i paesi e le imprese della domanda) oppure se parla d'altro (es. regole sul personale, stipendi,
-procedure amministrative interne quando la domanda chiede contratti e impatto sulle imprese).
+procedure amministrative interne quando la domanda chiede contratti e impatto sulle imprese; un paese o un'area che la
+domanda non nomina, come la ricostruzione in Corea, quando la domanda chiede dei paesi europei).
 Rispondi SOLO con JSON: {"checks": [{"n": 1, "on_topic": true, "reason": "breve"}]}. Nel dubbio, on_topic true.\n""",
     "verifier": BASE + """Ruolo: VERIFICATORE. Ricevi affermazioni numerate, ciascuna con il testo delle evidenze che cita.
 Per ognuna controlla parola per parola se le evidenze la sostengono ESATTAMENTE:

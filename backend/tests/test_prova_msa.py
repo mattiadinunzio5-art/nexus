@@ -566,3 +566,19 @@ def test_program_names_are_fixed_on_the_sources():
     claims = [{"type": "documented_fact", "text": "Il Mutua Security Act del 1951 autorizzò i fondi."}]
     ev = [{"id": "L1", "kind": "passage", "text": "An Act to maintain the security of the United States, the Mutual Security Act of 1951."}]
     assert cp.fix_program_names(claims, ev) == 1 and claims[0]["text"].startswith("Il Mutual Security Act")
+
+
+def test_gate_accepts_computed_fraction_fiscal_years_dates_without_year_and_document_acronyms():
+    from nexus.agents import gate
+
+    ev = [{"id": "P1", "kind": "passage", "text": D162P},
+          {"id": "G2", "kind": "passage", "text": "Mr. Nolting said there had as yet been no offshore procurement contracts placed in Germany for FY 54."},
+          {"id": "M1", "kind": "passage", "doc_title": "FRUS 1952–1954, doc. 292: riunione sull'OSP, 6 aprile 1954",
+           "text": "Washington, April 6, 1954. Mr. Stassen said $300 million could be lost if not obligated by June 30."}]
+    claims = [{"type": "documented_fact", "evidence": ["P1"],
+               "text": "Due terzi dei contratti offshore regolari del FY 1952, cioè circa 300 milioni di dollari, andarono a Francia e Italia."},
+              {"type": "documented_fact", "evidence": ["G2"], "text": "Nel FY 54 non erano ancora stati stipulati contratti di Offshore Procurement in Germania."},
+              {"type": "documented_fact", "evidence": ["M1"],
+               "text": "Stassen avvertì che si rischiava di perdere 300 milioni di dollari di fondi OSP se non impegnati entro il 30 giugno 1954."}]
+    result = {"claims": [dict(c) for c in claims]}
+    assert gate.apply(result, ev, Q) == [] and len(result["claims"]) == 3

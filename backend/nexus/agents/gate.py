@@ -26,12 +26,15 @@ _COUNTRIES = [
 ]
 _ACR_MAP = {"CED": ["EDC", "European Defen"], "USA": ["U.S.", "United States", "US"], "NATO": ["NATO", "North Atlantic"],
             "PIL": ["GDP", "GNP", "gross national", "gross domestic"], "ONU": ["UN", "United Nations"], "UEP": ["EPU"], "CECA": ["ECSC", "Coal and Steel"],
-            "OECE": ["OEEC"], "FY": ["FY", "fiscal"], "MDAP": ["MDAP", "Mutual Defense Assistance"]}
+            "OECE": ["OEEC"], "FY": ["FY", "fiscal"], "MDAP": ["MDAP", "Mutual Defense Assistance"],
+            "MSA": ["MSA", "Mutual Security"], "OSP": ["OSP", "off-shore", "offshore"], "NSC": ["NSC", "National Security Council"],
+            "UNKRA": ["UNKRA", "Korean Reconstruction"]}
 _IT_MONTHS = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"]
 _EN_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 _FULL_DATE = re.compile(r"\b(\d{1,2})\s+(" + "|".join(_IT_MONTHS) + r")\s+(1[5-9]\d\d|20\d\d)\b", re.I)
 _SPECULATION = re.compile(r"\b(?:è plausibile che|è probabile che|è possibile che|presumibilmente|si può ipotizzare|potrebbe(?:ro)? essere stat|"
-                          r"verosimilmente|con ogni probabilità|avrebber[oa] potuto|suggerisc\w* che|lascia(?:no)? supporre|"
+                          r"verosimilmente|con ogni probabilità|avrebber[oa] potuto|suggerisc\w* che|suggerend\w* che|lascia(?:no)? supporre|"
+                          r"potenziali beneficiari|presumibil\w*|"
                           r"must have been|would (?:include|have)|probably|presumably)\b", re.I)
 _FRACTIONS = (0.5, 1 / 3, 2 / 3, 0.25, 0.75, 0.1, 0.2)
 _DATELINE = re.compile(r"\s*(?:[A-Z][A-Za-z .]{2,40},\s+)?(?:" + "|".join(_EN_MONTHS) + r")\s+\d{1,2},\s*(?:1[5-9]\d\d|20\d\d)")
@@ -46,9 +49,17 @@ def _sentences_around(text: str, pos: int) -> str:
 
 
 def _windows(text: str, values: list[set[float]]) -> list[tuple[str, str]]:
-    """(finestra, frase centrale) attorno a ogni punto in cui compare la prima cifra dell'affermazione."""
+    """(finestra, frase centrale) attorno a ogni punto in cui compare alla lettera una cifra dell'affermazione (la prima
+    che si trova: «due terzi … circa 300 milioni» si cerca attorno ai 450, il 300 è un calcolo)."""
     out = []
-    for m in cp._source_hits(text, values[0]):
+    lit = next((v for v in values if any(True for _ in cp._source_hits(text, v))), None)
+    if lit is None:
+        # Nessuna cifra alla lettera: le frasi con una frazione o una percentuale, dove il valore può essere un calcolo.
+        for m in re.finditer(r"two-thirds|one-third|three-quarters|one-half|\bhalf\b|per ?cent|%|due terzi|un terzo|la metà", text, re.I):
+            a, b = cp._sentence_bounds(text, m.start())
+            out.append((_sentences_around(text, m.start()), text[a:b]))
+        return out
+    for m in cp._source_hits(text, lit):
         ctx, table = cp.figure_context(text, m.start())
         if table:
             out.append((ctx, ctx))
@@ -87,6 +98,13 @@ def _date_in(window: str, d: tuple[int, int, int]) -> bool:
     return bool(re.search(rf"\b{en}\s+{day},\s*{year}|\b{day}\s+{en}\s+{year}|\b{day}\s+{it}\s+{year}", window, re.I))
 
 
+def _date_no_year(core: str, d: tuple[int, int, int], context: str) -> bool:
+    """«entro il 30 giugno» in una riunione del 1954: giorno e mese nella frase, l'anno nel contesto o nella data del documento."""
+    day, month, year = d
+    en, it = _EN_MONTHS[month - 1], _IT_MONTHS[month - 1]
+    return bool(re.search(rf"\b{en}\s+{day}\b|\b{day}\s+{en}\b|\b{day}\s+{it}\b", core, re.I)) and str(year) in context
+
+
 def _acronym_ok(acr: str, window: str, forms: list[set[str]]) -> bool:
     if re.search(rf"\b{re.escape(acr)}\b", window):
         return True
@@ -115,6 +133,7 @@ def check(claim: dict, evidence: dict[str, dict], forms: list[set[str]]) -> str 
         return None  # i fatti sulle serie hanno già il loro controllo delle cifre (valori della finestra della serie)
     # Le cifre, non i giorni delle date («27 luglio»): quelli si controllano con la data intera.
     plain = _FULL_DATE.sub(lambda m: f"{m.group(2)} {m.group(3)}", text)
+    plain = re.sub(r"\b(?:FY|anno fiscale|esercizio(?: finanziario| fiscale)?)\s*'?(\d{2,4})\b", "FY", plain)  # «FY 54» è un anno
     values = [v for v in cp._claim_values(plain) if max(v) >= 10 or any(x != int(x) for x in v)]
     countries = [(re.sub(r"\\b|[^A-Za-zà-ù ]", "", it.split("|")[0]).strip().capitalize(), en) for it, en in _COUNTRIES if re.search(it, text, re.I)]
     dates = [(int(m.group(1)), _IT_MONTHS.index(m.group(2).lower()) + 1, int(m.group(3))) for m in _FULL_DATE.finditer(text)]
@@ -129,14 +148,16 @@ def check(claim: dict, evidence: dict[str, dict], forms: list[set[str]]) -> str 
         windows = [(e.get("text", ""), e.get("text", "")) for e in cited]  # senza cifre: basta la fonte intera
     # La data del documento: il titolo o la riga d'intestazione («Washington, November 25, 1953»), non una frase qualsiasi.
     heads = [str(e.get("doc_title") or "") + " " + (m.group(0) if (m := _DATELINE.match(e.get("text", ""))) else "") for e in cited]
+    full = [e.get("text", "") + " " + str(e.get("doc_title") or "") for e in cited]  # le sigle valgono in tutto il documento
     best = None
     for w, core in windows:
         nums = _numbers(w)
         missing = [f"cifra {next(iter(v)):g}" for v in values if not _value_ok(v, nums)]
         missing += [f"paese {name}" for name, rx in countries if not re.search(rx, w, re.I)]
         # La data nella stessa frase della cifra: «il 27 luglio … NSC 5433/1» fondeva due frasi con date diverse.
-        missing += [f"data {d[0]}/{d[1]}/{d[2]}" for d in dates if not (_date_in(core, d) or any(_date_in(h, d) for h in heads))]
-        missing += [f"sigla {a}" for a in acronyms if not _acronym_ok(a, w, forms)]
+        missing += [f"data {d[0]}/{d[1]}/{d[2]}" for d in dates
+                    if not (_date_in(core, d) or any(_date_in(h, d) for h in heads) or _date_no_year(core, d, w + " " + " ".join(heads)))]
+        missing += [f"sigla {a}" for a in acronyms if not any(_acronym_ok(a, x, forms) for x in [w, *full])]
         if not missing:
             return None
         if best is None or len(missing) < len(best):
