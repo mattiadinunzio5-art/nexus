@@ -468,7 +468,7 @@ def figure_conflicts(text: str) -> list[str]:
     return out
 
 
-_EXPLAIN = re.compile(r"di cui|of which|in più|oltre ai|in addition|una parte|quota|su un totale|"
+_EXPLAIN = re.compile(r"di cui|of which|in più|oltre ai|in addition|una parte|quota|su un totale|finanziat|seconda metà|saldo|"
                       r"differenz|discrepan|divergen|non coincid|stime divers|cifre divers|fonti divers|mentre (?:secondo|per)|"
                       r"a seconda|includ|esclud|al netto|al lordo|prezzi correnti|prezzi costanti|nominal|reale|differ|whereas", re.I)
 
@@ -1139,7 +1139,10 @@ def one_class(claims: list[dict]) -> int:
 
         rc, rt = _RANK.get(c.get("type"), 2), _RANK.get(twin.get("type"), 2)
         # La copia più prudente prende il posto dell'altra; a parità, quella in italiano (non «Belgium/Luxembourg»).
-        if rc < rt or (rc == rt and is_english(twin.get("text", "")) and not is_english(c.get("text", ""))):
+        more = len(set(_NUM.findall(c.get("text", "")))) > len(set(_NUM.findall(twin.get("text", ""))))
+        # La copia più prudente prende il posto dell'altra; a parità, quella in italiano (non «Belgium/Luxembourg») e
+        # quella con più cifre (i due terzi dei 450 milioni E i 180 milioni «in più», non solo i primi).
+        if rc < rt or (rc == rt and ((is_english(twin.get("text", "")) and not is_english(c.get("text", ""))) or more)):
             out[out.index(twin)] = c
     # Una voce da verificare che fonde due affermazioni già documentate (≥ 75% delle sue radici nella loro unione):
     # le parti sono verificate una per una, la fusione è un doppione e non resta anche nei Limiti.
@@ -1174,17 +1177,26 @@ def _report_claims(claims: list[dict], run, year_of=None) -> list[dict]:
 
     ev = {e["id"]: e for e in run.evidence}
     forms = __import__("nexus.agents.completeness", fromlist=["key_phrases"]).key_phrases(run.question, run.evidence)
-    out = []
+    out, weak = [], []
     for c in claims:
         t = c.get("type")
-        if t == "interpretation" and c.get("support") in ("weak", "none"):
-            continue  # un'interpretazione debole («prima del 1952 le commesse erano regolate…») non va nel rapporto
         if t in ("documented_fact", "estimate", "interpretation") and gate.check(c, ev, forms):
+            continue
+        if t == "interpretation" and c.get("support") in ("weak", "none"):
+            weak.append(c)  # un'interpretazione debole («prima del 1952 le commesse erano regolate…») non va nel rapporto…
             continue
         src = " ".join(ev[i].get("text", "") for i in c.get("evidence", []) if i in ev)
         if re.search(r"Gross National Product|\bGNP\b", src) and not re.search(r"Gross Domestic|\bGDP\b", src):
             c["text"] = re.sub(r"\b[Pp]rodotto [Ii]nterno [Ll]ordo\b(?: \(PIL\))?|\bPIL\b", "prodotto nazionale lordo (PNL)", c.get("text", ""))
         out.append(c)
+    # …tranne quando è l'unica affermazione, ritrovata alla lettera nella fonte, su un documento della ricerca (la legge del
+    # 1951 restava senza citazioni: il trasferimento del 10% tra titoli è testo esplicito della legge).
+    doc = lambda c: {(ev[i].get("ref") or {}).get("document_id") for i in c.get("evidence", []) if i in ev}  # noqa: E731
+    covered = set().union(*[doc(c) for c in out]) if out else set()
+    for c in weak:
+        if re.search(r"\d", c.get("text", "")) and doc(c) - covered:
+            out.append(c)
+            covered |= doc(c)
     # Anno delle tappe dalla data dei documenti (una War Room vecchia aveva «1954» per un memorandum del 1952).
     for c in out:
         st = c.get("stage")
@@ -1227,14 +1239,23 @@ def _conclusions(res: dict, claims: list[dict], cite) -> str:
     # senza fonte. Le conclusioni sono i fatti documentati, tappa per tappa, con le citazioni.
     if any(c.get("stage") for c in claims):
         # Una riga per tappa (il primo fatto documentato) e la lettura d'insieme: la risposta segue tutta la cronologia.
-        lines, seen = [], set()
+        # Per ogni tappa il fatto con più cifre (i 684 milioni, i 13 milioni sui 400), in ordine di anno; niente ripetizioni.
+        best: dict = {}
         for c in claims:
             st = c.get("stage")
-            if st and st not in seen and c.get("type") == "documented_fact" and not _is_absence(c):
-                seen.add(st)
-                lines.append(f"- {st}: {c['text']} {cite(c.get('evidence', []))}".rstrip())
+            if st and c.get("type") == "documented_fact" and not _is_absence(c):
+                score = len(set(_NUM.findall(c.get("text", ""))))
+                if st not in best or score > best[st][0]:
+                    best[st] = (score, c)
+        order = sorted(best, key=lambda st: (st[:4] if st[:4].isdigit() else "9999"))
+        lines, used = [], set()
+        for st in order:
+            c = best[st][1]
+            used.add(c["text"][:120])
+            lines.append(f"- {st}: {c['text']} {cite(c.get('evidence', []))}".rstrip())
         lines += [f"- {c['text']} {cite(c.get('evidence', []))}".rstrip() for c in claims
-                  if not c.get("stage") and c.get("type") in ("interpretation", "documented_fact") and not _is_absence(c)][:3]
+                  if not c.get("stage") and c.get("type") in ("interpretation", "documented_fact") and not _is_absence(c)
+                  and c["text"][:120] not in used and _near_twin(c["text"], [best[st][1] for st in order]) is None][:3]
         missing = sum(1 for c in claims if c.get("type") in ("missing", "to_verify") or _is_absence(c))
         if missing:
             lines.append(f"- Punti da completare o verificare: {missing}, elencati nei Limiti.")

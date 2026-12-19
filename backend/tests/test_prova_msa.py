@@ -645,3 +645,22 @@ def test_ai_rewrite_cannot_drop_figures_or_add_links_judgements_and_names():
     assert "nessi causali" in _unfaithful(src, good.replace("L'ambasciatore", "Di conseguenza l'ambasciatore"))
     assert "giudizi" in _unfaithful(src, good.replace("ricevettero", "ebbero un ruolo predominante e ricevettero"))
     assert "nomi" in _unfaithful(src, good.replace("raccomandò", "raccomandò al National Security Council"))
+
+
+def test_country_gap_needs_country_amount_and_topic_in_the_same_clause_and_twins_keep_more_figures():
+    from nexus.services.studio import one_class
+
+    e6 = ("The additional amount consists of (a) $150 million for U.K. to cover the contingency of full “pay as you go” for U.K. "
+          "forces in Germany, and (b) $150 million for France to take into account the omission of off-shore procurement.")
+    q = Q.replace("?", ": importi per paese e che cosa le fonti non permettono di stabilire?")
+    ev = EV + [{"id": "E6", "kind": "passage", "text": e6}]
+    claims = [{"type": "documented_fact", "evidence": ["E6"],
+               "text": "L'importo aggiuntivo comprendeva 150 milioni per il Regno Unito per la contingenza e 150 milioni di offshore procurement per la Francia."}]
+    cp.add_country_gaps(claims, ev, q)
+    gaps = [c["text"] for c in claims if c["type"] == "missing"]
+    assert any("Regno Unito" in g for g in gaps) and any("Germania" in g for g in gaps) and not any("Francia" in g for g in gaps)
+    a = {"type": "documented_fact", "text": "Francia e Italia ricevettero circa due terzi dei 450 milioni di dollari di contratti regolari nel 1952."}
+    b = {"type": "documented_fact", "text": "Francia e Italia ricevettero circa due terzi dei 450 milioni di dollari di contratti regolari nel 1952; in più 180 milioni."}
+    out = [a, b]
+    one_class(out)
+    assert len(out) == 1 and "180" in out[0]["text"]
