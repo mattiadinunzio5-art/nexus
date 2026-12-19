@@ -582,3 +582,33 @@ def test_gate_accepts_computed_fraction_fiscal_years_dates_without_year_and_docu
                "text": "Stassen avvertì che si rischiava di perdere 300 milioni di dollari di fondi OSP se non impegnati entro il 30 giugno 1954."}]
     result = {"claims": [dict(c) for c in claims]}
     assert gate.apply(result, ev, Q) == [] and len(result["claims"]) == 3
+
+
+# --- Rapporto 20 (War Room 55) ----------------------------------------------------------------------------------------
+
+def test_report_prose_drops_invented_causal_links_and_weak_interpretations():
+    from nexus.services.studio import grounded_prose
+
+    claims = [{"type": "documented_fact", "text": "L'ambasciatore Dillon raccomandò di ritardare i contratti OSP in Francia.", "evidence": ["E1"]},
+              {"type": "documented_fact", "text": "Il National Security Council stabilì di rallentare gli aiuti alla Francia.", "evidence": ["E2"]},
+              {"type": "interpretation", "text": "Prima del 1952 le commesse erano regolate da accordi bilaterali e finanziamenti interni.", "evidence": ["E3"]}]
+    text = ("In seguito alle indicazioni dell'ambasciatore Dillon, il National Security Council stabilì di rallentare gli aiuti alla Francia. "
+            "In base alle fonti, prima del 1952 le commesse erano regolate da accordi bilaterali e finanziamenti interni dei singoli Stati. "
+            "Il National Security Council stabilì di rallentare gli aiuti alla Francia.")
+    kept, dropped = grounded_prose(text, claims)
+    assert kept == "Il National Security Council stabilì di rallentare gli aiuti alla Francia." and len(dropped) == 2
+
+
+def test_report_declares_country_and_firm_gaps_when_the_question_asks():
+    from types import SimpleNamespace as N
+
+    from nexus.services.studio import _question_gaps
+
+    q = Q.replace("?", ": importi per paese, imprese coinvolte e che cosa le fonti non permettono di stabilire?")
+    run = N(question=q, evidence=EV)
+    claims = [{"type": "documented_fact", "evidence": ["E1"], "text": "Francia e Italia ricevettero due terzi dei 450 milioni di dollari di Offshore Procurement."},
+              {"type": "documented_fact", "evidence": ["E3"], "text": "Per il Regno Unito era prevista una contingenza di 150 milioni di dollari."}]
+    gaps = [g["text"] for g in _question_gaps(run, claims)]
+    assert "Le fonti raccolte non indicano importi di Offshore Procurement per Regno Unito." in gaps
+    assert "Le fonti raccolte non nominano le singole imprese che ricevettero i contratti." in gaps
+    assert _question_gaps(run, claims + [{"type": "missing", "text": "x"}]) == []

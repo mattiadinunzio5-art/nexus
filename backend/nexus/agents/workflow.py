@@ -812,9 +812,14 @@ def _doc_year(title: str, texts: list[str]) -> int | None:
         y = _title_year(_RANGE.sub("", title))
         if y:
             return y
+        # Prima la data d'intestazione («Washington, November 13, 1952»), poi la data più antica del testo: un memorandum del
+        # 1952 sul programma del FY 1954 è del 1952.
         for t in texts:
-            if (m := _EN_DATE.search(t or "")):
+            if (m := _EN_DATE.search((t or "")[:200])):
                 return int(m.group(1) or m.group(2))
+        years = [int(m.group(1) or m.group(2)) for t in texts for m in _EN_DATE.finditer(t or "")]
+        if years:
+            return min(years)
     return _title_year(title)
 
 

@@ -1032,6 +1032,10 @@ class _Absence:
 _SAYS_ABSENT = _Absence()
 
 
+_CAUSAL = re.compile(r"in seguito (?:a|al|alla|alle|ai|agli)\b|a seguito d\w*|a causa d\w*|grazie a\w*|per effetto d\w*|"
+                     r"di conseguenza|determinando|provoc\w+|portò a|portarono a|ne derivò|conseguenza", re.I)
+
+
 def grounded_prose(text: str, claims: list[dict]) -> tuple[str, list[str]]:
     """Testo libero dell'AI (abstract, conclusioni) ridotto alle frasi fondate sulle affermazioni del rapporto: si tolgono
     le frasi con cifre che nessuna affermazione mostrata contiene e le frasi che dichiarano lacune (stanno nei Limiti,
@@ -1041,8 +1045,11 @@ def grounded_prose(text: str, claims: list[dict]) -> tuple[str, list[str]]:
     from ..research.text import terms
 
     shown = [c for c in claims if c.get("type") not in ("missing", "to_verify") and not _SAYS_ABSENT.search(c.get("text", ""))]
+    facts = [c for c in shown if c.get("type") in ("documented_fact", "estimate")]
     allowed = {n.replace(".", "").replace(",", "") for c in shown for n in _NUM.findall(_CITE.sub("", c.get("text", "")))}
-    vocab = {w for c in shown for w in terms(c.get("text", ""))}
+    # Le frasi della prosa si fondano sui fatti documentati: un'interpretazione debole non diventa «in base alle fonti».
+    vocab = {w for c in (facts or shown) for w in terms(c.get("text", ""))}
+    linked = " ".join(c.get("text", "") for c in facts).lower()
     keep, dropped = [], []
     for sent in _SENT.split(text.strip()):
         if not sent.strip():
@@ -1051,7 +1058,10 @@ def grounded_prose(text: str, claims: list[dict]) -> tuple[str, list[str]]:
         content = {w for w in terms(sent) if len(w) > 3}
         # Una frase dell'AI deve parlare delle cose che le affermazioni dicono: almeno metà delle sue parole di contenuto.
         ungrounded = len(content) >= 4 and len(content & vocab) / len(content) < 0.5
-        if nums or _SAYS_ABSENT.search(sent) or ungrounded or _twin_of_unshown(sent, claims) or _pct_wrong_years(sent, shown):
+        # Un nesso causale («in seguito alle indicazioni di Dillon, il NSC stabilì…») solo se un fatto lo scrive.
+        causal = [m.group(0).lower() for m in _CAUSAL.finditer(sent)]
+        invented = any(k not in linked for k in causal)
+        if nums or _SAYS_ABSENT.search(sent) or ungrounded or invented or _twin_of_unshown(sent, claims) or _pct_wrong_years(sent, shown):
             dropped.append(sent)
         else:
             keep.append(sent)
@@ -1149,6 +1159,31 @@ def one_class(claims: list[dict]) -> int:
         keep.append(c)
     claims[:] = keep
     return removed
+
+
+_FIRMS = re.compile(r"\b(?:S\.?p\.?A\.?|Ltd\.?|Inc\.|Company|Corporation|Société|GmbH|AG)\b|\b(?:Fiat|Ansaldo|Breda|Piaggio|Macchi|Finmeccanica|"
+                    r"Oto Melara|Montecatini|Dassault|Renault|Schneider|Krupp|Vickers|Rolls-Royce|Hawker|Fiat-|Alfa Romeo)\b")
+
+
+def _question_gaps(run, claims: list[dict]) -> list[dict]:
+    """La domanda chiede che cosa le fonti non permettono di stabilire, ma il rapporto non dichiara lacune: si aggiungono
+    quelle che si possono dimostrare (nessun importo sul tema per un paese della domanda; nessuna impresa nominata)."""
+    from ..agents import completeness as cp
+
+    if any(c.get("type") == "missing" for c in claims) or not cp._GAP_Q.search(run.question or ""):
+        return []
+    shown = [dict(c) for c in claims if c.get("type") in ("documented_fact", "estimate")]
+    phrases = cp.key_phrases(run.question, run.evidence)
+    topical = [c for c in shown if not phrases or any(cp._has(f, c.get("text", "")) for f in phrases)]
+    gaps: list[dict] = []
+    cp.add_country_gaps(topical, run.evidence, run.question)
+    gaps += [c for c in topical if c.get("type") == "missing"]
+    if re.search(r"\bimpres", run.question or "", re.I) and not any(_FIRMS.search(c.get("text", "")) for c in shown) \
+            and not any(_FIRMS.search(e.get("text", "")) for e in run.evidence if e.get("kind") == "passage"):
+        gaps.append({"type": "missing", "evidence": [], "support": "none", "coverage": 0.0,
+                     "text": "Le fonti raccolte non nominano le singole imprese che ricevettero i contratti.",
+                     "note": "Lacuna dimostrata: nessuna fonte raccolta nomina un'impresa."})
+    return gaps
 
 
 def _conclusions(res: dict, claims: list[dict], cite) -> str:
@@ -1269,6 +1304,12 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
     no_abstract = ("[Abstract non generato: la sintesi AI non è riuscita o la ricerca è in modalità locale. "
                    "Le affermazioni sostenute sono nelle sezioni Analisi e Conclusioni.]")
     abstract, dropped_abs = grounded_prose(res.get("abstract") or "", claims)
+    if not re.search(r"\d", abstract):
+        # Un abstract senza cifre non dice che cosa le fonti dimostrano: si aggiungono i fatti documentati con gli importi.
+        money = [c for c in claims if c.get("type") == "documented_fact" and re.search(r"\d[\d.,\s]*\s?(?:milion|miliard)", c.get("text", ""))]
+        extra = " ".join(c["text"].rstrip(".") + "." for c in money[:3])
+        abstract = (abstract + " " + extra).strip() if extra else abstract
+    claims += _question_gaps(run, claims)
     series_labels = " ".join(e.get("label", "") for e in run.evidence if e.get("kind") == "series")
     if re.search(r"\bGermany\b", series_labels) and not re.search(r"West|Federal|FRG", series_labels):
         abstract = re.sub(r"\bGermania (?:occidentale|Ovest)\b", "Germania", abstract)
@@ -1276,7 +1317,7 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
     _META = re.compile(r"\b(?:altri agenti|gli agenti|l['’]agente|agente \w+|historian|economist|synthesizer)\b", re.I)
 
     def critique_line(c: dict) -> str | None:
-        if _META.search(c.get("text", "")):
+        if _META.search(c.get("text", "")) or re.search(r"\[E\d+\]|\bE\d{1,3}\b", c.get("text", "")):
             return None  # discussione tra agenti, non contenuto del rapporto
         twin = by_text.get(c["text"][:150]) or _near_twin(c["text"], claims)
         if twin is not None:
