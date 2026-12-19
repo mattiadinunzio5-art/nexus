@@ -664,3 +664,21 @@ def test_country_gap_needs_country_amount_and_topic_in_the_same_clause_and_twins
     out = [a, b]
     one_class(out)
     assert len(out) == 1 and "180" in out[0]["text"]
+
+
+def test_uk_amount_in_an_osp_meeting_removes_the_gap_but_aid_to_germany_does_not():
+    q = Q.replace("?", ": importi per paese e che cosa le fonti non permettono di stabilire?")
+    ev = [{"id": "M1", "kind": "passage", "doc_title": "Riunione sull'offshore procurement (OSP)",
+           "text": "Mr. Stassen asked about OSP. Contracts are being made with the British for $112 million in Plan K."},
+          {"id": "A1", "kind": "passage", "text": "Off-shore procurement grew. Austria, Germany, and the Netherlands received mutual-security aid of $100 million to $200 million each."}]
+    claims = [{"type": "documented_fact", "evidence": ["M1"], "text": "Francia: 150 milioni di dollari di offshore procurement."}]
+    cp.add_country_gaps(claims, ev, q)
+    gaps = [c["text"] for c in claims if c["type"] == "missing"]
+    assert not any("Regno Unito" in g for g in gaps) and any("Germania" in g for g in gaps)
+
+
+def test_explanation_on_the_next_line_resolves_a_figure_conflict():
+    from nexus.services.studio import figure_conflicts
+
+    assert figure_conflicts("I contratti raggiungono 684 milioni di dollari.\nCirca 600 milioni di dollari dei contratti sono finanziati con fondi del 1952.") == []
+    assert figure_conflicts("Il piano valse oltre 12,7 miliardi di dollari; altrove poco più di 14 miliardi di dollari.")
