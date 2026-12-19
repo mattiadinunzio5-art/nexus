@@ -631,3 +631,17 @@ def test_report_claims_drop_weak_interpretations_wrong_part_relations_and_fix_gn
                "text": "Con 300 milioni di dollari di offshore procurement il Prodotto Interno Lordo dell'Italia sarebbe cresciuto di circa l'1 per cento."}]
     out = _report_claims(claims, run)
     assert len(out) == 1 and "prodotto nazionale lordo (PNL)" in out[0]["text"]
+
+
+def test_ai_rewrite_cannot_drop_figures_or_add_links_judgements_and_names():
+    from nexus.services.studio import _unfaithful
+
+    src = ("- Francia e Italia ricevettero due terzi dei 450 milioni di dollari [@5]. - In più la Francia ebbe 180 milioni di dollari "
+           "del tipo «Lisbon commitment» [@5]. - L'ambasciatore Dillon raccomandò di ritardare i contratti [@6].")
+    good = ("Francia e Italia ricevettero due terzi dei 450 milioni di dollari [@5]; in più la Francia ebbe 180 milioni di dollari "
+            "del tipo «Lisbon commitment» [@5]. L'ambasciatore Dillon raccomandò di ritardare i contratti [@6].")
+    assert _unfaithful(src, good) == ""
+    assert "cifre omesse: 180" in _unfaithful(src, good.replace("; in più la Francia ebbe 180 milioni di dollari del tipo «Lisbon commitment» [@5]", ""))
+    assert "nessi causali" in _unfaithful(src, good.replace("L'ambasciatore", "Di conseguenza l'ambasciatore"))
+    assert "giudizi" in _unfaithful(src, good.replace("ricevettero", "ebbero un ruolo predominante e ricevettero"))
+    assert "nomi" in _unfaithful(src, good.replace("raccomandò", "raccomandò al National Security Council"))

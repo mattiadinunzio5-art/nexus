@@ -1165,7 +1165,7 @@ _FIRMS = re.compile(r"\b(?:S\.?p\.?A\.?|Ltd\.?|Inc\.|Company|Corporation|Sociét
                     r"Oto Melara|Montecatini|Dassault|Renault|Schneider|Krupp|Vickers|Rolls-Royce|Hawker|Fiat-|Alfa Romeo)\b")
 
 
-def _report_claims(claims: list[dict], run) -> list[dict]:
+def _report_claims(claims: list[dict], run, year_of=None) -> list[dict]:
     """Le affermazioni della War Room che entrano nel rapporto, ripassate dal cancello con le regole di oggi (anche per
     una War Room già approvata): niente interpretazioni deboli, niente «di questi» che la fonte non scrive, PNL e anno
     delle tappe corretti sulle fonti."""
@@ -1190,7 +1190,11 @@ def _report_claims(claims: list[dict], run) -> list[dict]:
         st = c.get("stage")
         cited = [ev[i] for i in c.get("evidence", []) if i in ev and ev[i].get("kind") == "passage"]
         if st and cited and re.match(r"\d{4} — ", st):
-            y = _doc_year(cited[0].get("doc_title") or "", [e.get("text", "") for e in cited])
+            # La data del documento: l'intestazione del passaggio, poi l'anno della scheda bibliografica, poi il testo.
+            head = re.match(r"\s*(?:[A-Z][A-Za-z .]{2,40},\s+)?(?:January|February|March|April|May|June|July|August|September|October|"
+                            r"November|December)\s+\d{1,2},\s*(1[5-9]\d\d|20\d\d)", cited[0].get("text", ""))
+            y = int(head.group(1)) if head else (year_of(cited[0]) if year_of else None) \
+                or _doc_year(cited[0].get("doc_title") or "", [e.get("text", "") for e in cited])
             if y:
                 c["stage"] = f"{y} — " + st.split(" — ", 1)[1]
     return out
@@ -1325,7 +1329,12 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
         return " ".join(list(dict.fromkeys(parts))[:4])
 
     res = run.result
-    claims = _report_claims([dict(c) for c in res.get("claims", [])], run)
+    def year_of(e: dict) -> int | None:
+        d = db.get(Document, (e.get("ref") or {}).get("document_id"))
+        src = db.get(Source, d.source_id) if d is not None and d.source_id else None
+        return src.year if src is not None else None
+
+    claims = _report_claims([dict(c) for c in res.get("claims", [])], run, year_of)
     one_class(claims)
     _cite_where_figures_are(claims, ev)
     r = create_report(db, user, ReportCreate(title=f"Ricerca: {run.question[:280]}", project_id=run.project_id), origin=f"research_run:{run.id}")
@@ -1532,8 +1541,8 @@ def _ai_write(db: Session, user: User, settings, question: str, body: dict) -> l
               "ipotesi come nel testo, ma col tono e non nominando le classi: mai «fatto documentato», «interpretazione», «da verificare» "
               "o «dato mancante» come etichette nel testo. Non scrivere che cosa manca: le lacune stanno solo nei Limiti. "
               "Rispondi solo con il testo della sezione, senza titoli.")
-    plan = [("analysis", "Riscrivi questi punti in uno o due paragrafi scorrevoli.", 2500),
-            ("conclusions", "Riscrivi queste conclusioni in un paragrafo che risponda alla domanda di ricerca.", 1200)]
+    # Le conclusioni restano l'elenco dei fatti documentati: riscritte in prosa diventavano giudizi d'impatto e nessi causali.
+    plan = [("analysis", "Riscrivi questi punti in uno o due paragrafi scorrevoli, senza aggiungere giudizi né nessi causali.", 2500)]
     for key, task, tokens in plan:
         src = body.get(key, "")
         if not src.strip() or src.startswith("["):
@@ -1656,12 +1665,29 @@ def _unfaithful(src: str, text: str, citations: bool = True) -> str:
     extra = [n for n in _NUM.findall(_CITE.sub("", text)) if n.replace(".", "").replace(",", "") not in nums_src]
     if extra:
         probs.append("cifre non presenti nel testo di partenza: " + ", ".join(dict.fromkeys(extra[:6])))
+    kept_nums = {n.replace(".", "").replace(",", "") for n in _NUM.findall(_CITE.sub("", text))}
+    lost = [n for n in _NUM.findall(_CITE.sub("", src)) if n.replace(".", "").replace(",", "") not in kept_nums and len(n) >= 2]
+    if lost:
+        probs.append("cifre omesse: " + ", ".join(dict.fromkeys(lost[:6])))  # i 180 milioni «in più» sparivano
+    low_src = src.lower()
+    new_links = [m.group(0) for m in _CAUSAL.finditer(text) if m.group(0).lower() not in low_src]
+    if new_links:
+        probs.append("nessi causali non presenti nel testo di partenza: " + ", ".join(dict.fromkeys(new_links[:3])))
+    judged = [m.group(0) for m in _JUDGEMENT.finditer(text) if m.group(0).lower()[:6] not in low_src]
+    if judged:
+        probs.append("giudizi non presenti nel testo di partenza: " + ", ".join(dict.fromkeys(judged[:3])))
+    names = [w for w in re.findall(r"(?<=[a-zà-ù,;:] )[A-Z][\w'’-]+", text) if w.lower() not in low_src]
+    if names:
+        probs.append("nomi non presenti nel testo di partenza: " + ", ".join(dict.fromkeys(names[:4])))
     if _SAYS_ABSENT.search(text):
         probs.append("dichiara dati mancanti (le lacune vanno solo nei Limiti)")
     if _CLASS_NAMES.search(_LABELS_RX.sub("", text)):
         probs.append("nomina le classi delle affermazioni («fatto documentato», «interpretazione»…) invece di renderle col tono")
     return "; ".join(probs)
 
+
+_JUDGEMENT = re.compile(r"\b(?:rilevant\w*|significativ\w*|predominant\w*|decisiv\w*|notevol\w*|cruciale|fondamental\w*|"
+                        r"diversificat\w*|ingent\w*|massicc\w*|consistent\w*|sostanzial\w*)", re.I)
 
 # Le classi si mostrano come etichette tra parentesi quadre ([Fatto documentato]); nella prosa non si nominano.
 _LABELS_RX = re.compile(r"\[(?:Fatto documentato|Interpretazione|Ipotesi|Stima|Dato mancante|Da verificare)[^\]]*\]")
