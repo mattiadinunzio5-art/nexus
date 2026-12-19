@@ -1165,6 +1165,37 @@ _FIRMS = re.compile(r"\b(?:S\.?p\.?A\.?|Ltd\.?|Inc\.|Company|Corporation|Sociét
                     r"Oto Melara|Montecatini|Dassault|Renault|Schneider|Krupp|Vickers|Rolls-Royce|Hawker|Fiat-|Alfa Romeo)\b")
 
 
+def _report_claims(claims: list[dict], run) -> list[dict]:
+    """Le affermazioni della War Room che entrano nel rapporto, ripassate dal cancello con le regole di oggi (anche per
+    una War Room già approvata): niente interpretazioni deboli, niente «di questi» che la fonte non scrive, PNL e anno
+    delle tappe corretti sulle fonti."""
+    from ..agents import gate
+    from ..agents.workflow import _doc_year
+
+    ev = {e["id"]: e for e in run.evidence}
+    forms = __import__("nexus.agents.completeness", fromlist=["key_phrases"]).key_phrases(run.question, run.evidence)
+    out = []
+    for c in claims:
+        t = c.get("type")
+        if t == "interpretation" and c.get("support") in ("weak", "none"):
+            continue  # un'interpretazione debole («prima del 1952 le commesse erano regolate…») non va nel rapporto
+        if t in ("documented_fact", "estimate", "interpretation") and gate.check(c, ev, forms):
+            continue
+        src = " ".join(ev[i].get("text", "") for i in c.get("evidence", []) if i in ev)
+        if re.search(r"Gross National Product|\bGNP\b", src) and not re.search(r"Gross Domestic|\bGDP\b", src):
+            c["text"] = re.sub(r"\b[Pp]rodotto [Ii]nterno [Ll]ordo\b(?: \(PIL\))?|\bPIL\b", "prodotto nazionale lordo (PNL)", c.get("text", ""))
+        out.append(c)
+    # Anno delle tappe dalla data dei documenti (una War Room vecchia aveva «1954» per un memorandum del 1952).
+    for c in out:
+        st = c.get("stage")
+        cited = [ev[i] for i in c.get("evidence", []) if i in ev and ev[i].get("kind") == "passage"]
+        if st and cited and re.match(r"\d{4} — ", st):
+            y = _doc_year(cited[0].get("doc_title") or "", [e.get("text", "") for e in cited])
+            if y:
+                c["stage"] = f"{y} — " + st.split(" — ", 1)[1]
+    return out
+
+
 def _question_gaps(run, claims: list[dict]) -> list[dict]:
     """La domanda chiede che cosa le fonti non permettono di stabilire, ma il rapporto non dichiara lacune: si aggiungono
     quelle che si possono dimostrare (nessun importo sul tema per un paese della domanda; nessuna impresa nominata)."""
@@ -1188,10 +1219,8 @@ def _question_gaps(run, claims: list[dict]) -> list[dict]:
 
 def _conclusions(res: dict, claims: list[dict], cite) -> str:
     """Conclusioni dalla sintesi; se manca, solo le affermazioni documentate e sostenute, con le citazioni (niente testo nuovo)."""
-    if res.get("conclusions"):
-        text, _ = grounded_prose(str(res["conclusions"]), claims)
-        if text:
-            return text
+    # Niente prosa libera dell'AI nelle conclusioni: nel rapporto 22 conteneva nessi causali capovolti e giudizi d'impatto
+    # senza fonte. Le conclusioni sono i fatti documentati, tappa per tappa, con le citazioni.
     if any(c.get("stage") for c in claims):
         # Una riga per tappa (il primo fatto documentato) e la lettura d'insieme: la risposta segue tutta la cronologia.
         lines, seen = [], set()
@@ -1296,7 +1325,7 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
         return " ".join(list(dict.fromkeys(parts))[:4])
 
     res = run.result
-    claims = [dict(c) for c in res.get("claims", [])]
+    claims = _report_claims([dict(c) for c in res.get("claims", [])], run)
     one_class(claims)
     _cite_where_figures_are(claims, ev)
     r = create_report(db, user, ReportCreate(title=f"Ricerca: {run.question[:280]}", project_id=run.project_id), origin=f"research_run:{run.id}")
@@ -1317,7 +1346,8 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
     _META = re.compile(r"\b(?:altri agenti|gli agenti|l['’]agente|agente \w+|historian|economist|synthesizer)\b", re.I)
 
     def critique_line(c: dict) -> str | None:
-        if _META.search(c.get("text", "")) or re.search(r"\[E\d+\]|\bE\d{1,3}\b", c.get("text", "")):
+        if _META.search(c.get("text", "")) or re.search(r"\[E\d+\]|\bE\d{1,3}\b", c.get("text", "")) \
+                or re.match(r"\s*L['’]affermazione (?:che|secondo cui|per cui)", c.get("text", "")):
             return None  # discussione tra agenti, non contenuto del rapporto
         twin = by_text.get(c["text"][:150]) or _near_twin(c["text"], claims)
         if twin is not None:

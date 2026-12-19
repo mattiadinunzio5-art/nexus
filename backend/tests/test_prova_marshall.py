@@ -147,9 +147,11 @@ def test_report_criteria_flag_a_report_that_breaks_them(client):
 
     db = client.app.state.database.session_factory()
     user = db.query(User).order_by(User.id).first()
-    fact = {"type": "documented_fact", "evidence": [],
+    fact = {"type": "documented_fact", "evidence": ["E1"],
             "text": "Il Congresso degli Stati Uniti autorizzò 5,3 miliardi di dollari per il primo anno del programma europeo di ripresa."}
-    run = ResearchRun(owner_id=user.id, question="Piano Marshall", mode="local", status="approved", evidence=[], plan={},
+    ev = [{"id": "E1", "kind": "passage", "label": "Congresso", "source": "Congresso", "ref": {"document_id": None},
+           "text": "Congress authorized $5.3 billion for the first year of the European Recovery Program."}]
+    run = ResearchRun(owner_id=user.id, question="Piano Marshall", mode="local", status="approved", evidence=ev, plan={},
                       result={"claims": [fact], "limitations": []})
     db.add(run)
     db.commit()

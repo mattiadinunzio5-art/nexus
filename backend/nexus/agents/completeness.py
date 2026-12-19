@@ -880,8 +880,11 @@ def add_country_gaps(claims: list[dict], evidence: list[dict], question: str) ->
     money = re.compile(r"\$\s?\d|\d[\d.,\s]*\s?(?:million|billion|milion|miliard)", re.I)
     added = 0
     for name, rx in asked:
-        if any(c.get("type") in _FACT_TYPES + ("to_verify",) and re.search(rx, c.get("text", ""), re.I) and money.search(c.get("text", ""))
-               for c in claims):
+        # Un importo DEL paese: cifra e paese vicini nella frase («…684 milioni… con Italia e Regno Unito subito dopo» non è
+        # un importo per il Regno Unito).
+        if any(c.get("type") in _FACT_TYPES + ("to_verify",) and any(money.search(c["text"][max(0, m.start() - 70):m.end() + 70]) and
+               not re.search(r"successiv|subito dopo|next", c["text"][max(0, m.start() - 40):m.end() + 40], re.I)
+               for m in re.finditer(rx, c.get("text", ""), re.I)) for c in claims):
             continue
         if any(c.get("type") == "missing" and re.search(rx, c.get("text", ""), re.I) for c in claims):
             continue

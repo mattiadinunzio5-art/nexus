@@ -37,6 +37,8 @@ _SPECULATION = re.compile(r"\b(?:è plausibile che|è probabile che|è possibile
                           r"potenziali beneficiari|presumibil\w*|"
                           r"must have been|would (?:include|have)|probably|presumably)\b", re.I)
 _FRACTIONS = (0.5, 1 / 3, 2 / 3, 0.25, 0.75, 0.1, 0.2)
+_PART = re.compile(r"\b(?:di questi|di queste|di cui|tra questi|tra queste|di tali)\b", re.I)
+_PART_EN = re.compile(r"\bof (?:which|these|this|them|those)\b|\bincluding\b|\bincluded\b|\bout of\b|\bamong (?:them|these)\b|\bdi cui\b", re.I)
 _DATELINE = re.compile(r"\s*(?:[A-Z][A-Za-z .]{2,40},\s+)?(?:" + "|".join(_EN_MONTHS) + r")\s+\d{1,2},\s*(?:1[5-9]\d\d|20\d\d)")
 
 
@@ -158,6 +160,8 @@ def check(claim: dict, evidence: dict[str, dict], forms: list[set[str]]) -> str 
         missing += [f"data {d[0]}/{d[1]}/{d[2]}" for d in dates
                     if not (_date_in(core, d) or any(_date_in(h, d) for h in heads) or _date_no_year(core, d, w + " " + " ".join(heads)))]
         missing += [f"sigla {a}" for a in acronyms if not any(_acronym_ok(a, x, forms) for x in [w, *full])]
+        if len(values) >= 2 and _PART.search(text) and not _PART_EN.search(w):
+            missing.append("la relazione «di cui / di questi» (nella fonte le cifre non sono una parte dell'altra)")
         if not missing:
             return None
         if best is None or len(missing) < len(best):

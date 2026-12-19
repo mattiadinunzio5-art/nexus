@@ -73,7 +73,8 @@ def test_methodology_never_claims_a_failed_agent():
               {"type": "hypothesis", "text": "Forse fu decisivo.", "evidence": []}, {"type": "missing", "text": "x", "evidence": []}]
     c = _conclusions({}, claims, lambda ids: "")
     assert "Il Fondo nacque nel 1957." in c and "Forse" not in c and "Punti da completare o verificare: 1" in c
-    assert _conclusions({"conclusions": "Sintesi."}, claims, lambda ids: "") == "Sintesi."
+    # Le conclusioni non usano più la prosa libera dell'AI: solo i fatti documentati, con le citazioni.
+    assert _conclusions({"conclusions": "Sintesi."}, claims, lambda ids: "") == c
 
 
 def test_report_from_run_has_abstract_note_and_conclusions(client):
