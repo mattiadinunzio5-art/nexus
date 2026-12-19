@@ -233,8 +233,10 @@ def prefer_primary(claims: list[dict], evidence: list[dict]) -> int:
 
 _MONTH_IT = {"gen": 1, "feb": 2, "mar": 3, "apr": 4, "mag": 5, "giu": 6, "lug": 7, "ago": 8, "set": 9, "ott": 10, "nov": 11, "dic": 12,
              "jan": 1, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "dec": 12}
-_CURR = {"lir": "lira", "dollar": "dollaro", "marc": "marco", "mark": "marco", "dm": "marco", "sterlin": "sterlina", "pound": "sterlina",
-         "franc": "franco", "ecu": "ecu", "yen": "yen", "peset": "peseta", "fiorin": "fiorino", "guilder": "fiorino"}
+# Radici delle valute, con la fine della parola: «franc» non deve prendere «France» o «Francia», né «marc» «March».
+_CURR = {"lir(?:a|e)\\b": "lira", "dollar": "dollaro", "marc(?:o|hi)\\b": "marco", "marks?\\b": "marco", "dm\\b": "marco",
+         "sterlin": "sterlina", "pounds?\\b": "sterlina", "franc(?:o|hi|s)?\\b": "franco", "ecu\\b": "ecu", "yen\\b": "yen",
+         "peset": "peseta", "fiorin": "fiorino", "guilder": "fiorino"}
 _FIG = re.compile(r"(?<![\w.,/-])(\d{1,3}(?:(?:[.,]|\s(?=\d{3}\b))\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?![\w/-])")  # niente pezzi di date
 _MON = re.compile(r"\b(gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic|jan|may|jun|jul|aug|sep|oct|dec)[a-z]*\.?[\s-]*(1[6-9]\d\d|20\d\d)\b"
                   r"|\b(1[6-9]\d\d|20\d\d)-(0[1-9]|1[0-2])\b", re.I)
@@ -1575,7 +1577,7 @@ class Runner:
             wrong_figs += cp.flag_topic_reassigned(claims, evidence, self.run.question)
             wrong_figs += cp.flag_addition_as_part(claims, evidence) + cp.flag_date_order(claims) + cp.flag_country_figures(claims, evidence)
             wrong_figs += cp.flag_unsourced_sectors(claims, evidence) + cp.flag_country_referents(claims, evidence)
-            wrong_figs += cp.flag_quoted_terms(claims, evidence)
+            wrong_figs += cp.flag_quoted_terms(claims, evidence) + cp.flag_table_title_mismatch(claims, evidence) + cp.flag_source_date_order(claims, evidence)
             cp.fix_acronyms(claims, evidence)
             speculation = cp.drop_failed_speculation(claims)
             wrong_figs += check_event_dates(claims, evidence, removed) + flag_anachronisms(claims)

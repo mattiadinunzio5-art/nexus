@@ -388,6 +388,8 @@ _GLOSSARY = [
      lambda m: {"sull": "sulla", "dell": "della", "all": "alla", "nell": "nella", "l": "la"}[m.group(1).lower()] + " Comunità europea di difesa (CED)"),
     (r"\bEuratom \(EDC\)", "Comunità europea di difesa (CED)"), (r"\(EDC\)", "(CED)"),
     (r"\bEuropean Defen[cs]e Community\b", "Comunità europea di difesa"),
+    (r"\bmotosbarcator\w*|\bmotor[\u2011-]?torpedin\w*|\bmotosiluranti\b", "motosiluranti"),
+    (r"\botto[\u2011-]novembre\b", "ottobre-novembre"),
 ]
 
 
@@ -1142,13 +1144,15 @@ def flag_quoted_terms(claims: list[dict], evidence: list[dict]) -> int:
         text = c.get("text", "")
         if c.get("type") not in _FACT_TYPES:
             continue
-        terms_q = [t.strip() for t in _QUOTED.findall(text) if is_english(t + " the of and") or re.fullmatch(r"[A-Za-z][A-Za-z\- ]+", t.strip())]
+        # Solo i termini inglesi della fonte («contingency», «Lisbon commitment», «pay-as-you-go»): una parola italiana tra
+        # virgolette («regolari», «impegno di Lisbona») è una traduzione e non si cerca alla lettera nelle fonti inglesi.
+        terms_q = [t.strip() for t in _QUOTED.findall(text) if _english_term(t)]
         if not terms_q:
             continue
         named = [(nm, rx) for nm, rx in _CTRY if re.search(rx, text, re.I)]
-        cited = " \n".join(ev[i].get("text", "") for i in c.get("evidence", []) if i in ev)
+        cited = _plain(" \n".join(ev[i].get("text", "") for i in c.get("evidence", []) if i in ev))
         for t in terms_q:
-            hits = [m.start() for m in re.finditer(re.escape(t), cited, re.I)]
+            hits = [m.start() for m in re.finditer(re.escape(_plain(t)), cited)]
             if not hits:
                 ok = False
             elif len(named) == 1:
@@ -1220,3 +1224,93 @@ def verifier_contradicts_itself(reason: str, claim: str) -> bool:
     y = " ".join(m.group(2).split()[:3]).lower()
     low = (claim or "").lower()
     return x in low and y not in low
+
+
+
+_EN_WORDS = {"as", "you", "go", "of", "the", "and", "for", "to", "pay", "type", "program", "programme", "commitment", "contingency",
+             "procurement", "offshore", "regular", "support", "defense", "defence", "aid", "plan", "agreement", "special"}
+
+
+def _english_term(t: str) -> bool:
+    words = re.findall(r"[a-zà-ù]+", _plain(t))
+    return bool(words) and any(w in _EN_WORDS or re.search(r"(?:ment|tion|ency|ance|ship|ness|ing)$", w) for w in words) \
+        and not any(w in ("di", "del", "della", "dei", "delle", "per", "il", "la", "le", "gli") for w in words)
+
+
+def _plain(t: str) -> str:
+    """Minuscole, senza virgolette né trattini (anche quelli tipografici): «pay‑as‑you‑go» = “pay as you go”."""
+    t = re.sub(r"[\u2010-\u2015\-]", " ", (t or "").lower())
+    t = re.sub(r"[«»\"“”‘’']", "", t)
+    return re.sub(r"\s+", " ", t)
+
+
+# Le grandezze di un titolo di tabella (spese, produzione, contratti…); «defense», «military» sono solo qualificazioni.
+_TITLE_MEASURE = [(r"expenditure|spending|outlay", r"spes"),
+                  (r"production|output", r"produzion"), (r"contract|procurement|purchase", r"contratt|acquist|commess|procurement"),
+                  (r"deliver", r"consegn"), (r"\baid\b|assistance|grant", r"aiut|assistenz|sovvenzion"),
+                  (r"requirement|request", r"fabbisogn|richiest"), (r"appropriation|authori[sz]ation", r"stanziament|autorizz"),
+                  (r"import", r"importazion"), (r"export", r"esportazion"), (r"budget", r"bilanc")]
+
+
+def flag_table_title_mismatch(claims: list[dict], evidence: list[dict]) -> int:
+    """Cifre prese da una tabella e descritte come un'altra grandezza: «valori di produzione bellica del Regno Unito: 2 665,
+    3 865…» dalla tabella «Defense Expenditures of NATO Countries». Se il titolo nomina grandezze riconoscibili e
+    l'affermazione non ne nomina nessuna, diventa «da verificare»."""
+    ev = {e["id"]: e for e in evidence}
+    n = 0
+    for c in claims:
+        text = c.get("text", "")
+        if c.get("type") not in _FACT_TYPES:
+            continue
+        for v in [x for x in _claim_values(text) if max(x) >= 10][:4]:
+            title = next((_table_title(ctx) for e in (ev[i] for i in c.get("evidence", []) if i in ev)
+                          for m in _source_hits(e.get("text", ""), v) for ctx, tab in [figure_context(e.get("text", ""), m.start())]
+                          if tab and _table_title(ctx)), "")
+            wanted = [it for en, it in _TITLE_MEASURE if re.search(en, title, re.I)]
+            if title and wanted and not all(re.search(it, text, re.I) for it in wanted):
+                c["type"] = "to_verify"
+                c["note"] = (f"Le cifre vengono dalla tabella «{title[:120]}»: l'affermazione le descrive come un'altra grandezza. "
+                             + str(c.get("note", ""))).strip()
+                n += 1
+                break
+    return n
+
+
+_EN_DATE_RX = re.compile(r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s*(1[5-9]\d\d|20\d\d)\b")
+_EN_MONTH = {m: i + 1 for i, m in enumerate(["January", "February", "March", "April", "May", "June", "July", "August", "September",
+                                             "October", "November", "December"])}
+
+
+def flag_source_date_order(claims: list[dict], evidence: list[dict]) -> int:
+    """«Il 27 luglio 1954 il Dipartimento, a seguito della politica del NSC, inviò istruzioni»: la frase non data la
+    decisione, ma la fonte la data al 25 settembre 1954. Si cerca nelle fonti citate la sigla che segue «a seguito di»,
+    «in linea con» (NSC, MSA…) e le date vicine: se sono tutte successive all'azione, è un anacronismo."""
+    ev = {e["id"]: e for e in evidence}
+    n = 0
+    for c in claims:
+        text = c.get("text", "")
+        if c.get("type") not in _FACT_TYPES or c.get("type") == "to_verify":
+            continue
+        f = _FOLLOWS.search(text)
+        if not f:
+            continue
+        acr = re.search(r"\b([A-Z]{2,6})\b", text[f.end():f.end() + 60])
+        dates, year = [], None
+        for m in _DATE_IT.finditer(text):
+            year = int(m.group(3)) if m.group(3) else year
+            if year:
+                dates.append((year, _MONTHS_IT[m.group(2).lower()], int(m.group(1))))
+        if not acr or len(dates) != 1:
+            continue
+        src = " ".join(ev[i].get("text", "") for i in c.get("evidence", []) if i in ev)
+        near = []  # la prima data dopo ogni menzione della sigla («NSC 5433/1, approved September 25, 1954»)
+        for m in re.finditer(rf"\b{acr.group(1)}\b", src):
+            d = _EN_DATE_RX.search(src[m.end():m.end() + 150])
+            if d:
+                near.append((int(d.group(3)), _EN_MONTH[d.group(1)], int(d.group(2))))
+        if near and all(x > dates[0] for x in near):
+            c["type"] = "to_verify"
+            c["note"] = (f"Ordine delle date incoerente: nelle fonti la decisione {acr.group(1)} è successiva all'azione datata nella frase. "
+                         + str(c.get("note", ""))).strip()
+            n += 1
+    return n

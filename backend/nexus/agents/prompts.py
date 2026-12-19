@@ -7,6 +7,7 @@ from ..research.safety import UNTRUSTED_POLICY
 LEXICON = """Lessico delle fonti in inglese: «In addition», «besides», «on top of» = IN PIÙ (non compreso nel totale citato prima);
 «requirements», «request», «estimated needs» = fabbisogni o richieste di bilancio, non stanziamenti; «obligated»,
 «obligations» (fondi) = impegnati, impegni; «European Defence Community (EDC)» = Comunità europea di difesa (CED).
+«motor torpedo boats» = motosiluranti; «minesweepers» = dragamine; «October-November» = ottobre-novembre.
 L'anno fiscale (FY) di una cifra è quello scritto nella fonte o della data del documento, non quello della raccolta.
 """
 
