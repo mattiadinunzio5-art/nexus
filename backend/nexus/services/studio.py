@@ -1293,6 +1293,9 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
             f"- Evidenze raccolte: {len(run.evidence)} (documenti, eventi d'archivio, serie)",
             f"- Agenti: " + ", ".join(f"{s.agent} ({_step_label(s)})" for s in run.steps),
             _ai_calls_line(run),
+            *([f"- Cancello finale: {len(res['excluded'])} affermazioni della War Room escluse dal rapporto perché non si ritrovano "
+               "in un unico punto delle fonti (cifre, paesi, date e sigle), o perché da verificare, congetture o in inglese."]
+              if res.get("excluded") else []),
             (f"- Approvata dall'utente il {run.decided_at:%d/%m/%Y}" if run.decided_at else "- Approvazione: n.d.") if run.status == "approved"
             else "- Ricerca NON ancora approvata dall'utente: bozza di lavoro, da approvare nella War Room prima dell'uso.",
         ]),

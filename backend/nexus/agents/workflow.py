@@ -1639,6 +1639,41 @@ class Runner:
             result["review"] = notes
             self.step("reviewer", status="executed", executor="local", summary=" ".join(notes), output={"notes": notes})
 
+    def translate_english(self, claims: list[dict]) -> int:
+        """Le frasi rimaste in inglese tradotte in una richiesta; la traduzione vale solo con le stesse cifre."""
+        todo = [c for c in claims if c.get("type") != "missing" and cp.is_english(c.get("text", ""))][:20]
+        if not self.client or not todo:
+            return 0
+        listing = "\n".join(f"{n}.\n" + wrap_untrusted(f"E{n}", "frase da tradurre", c["text"][:600]) for n, c in enumerate(todo, start=1))
+        try:
+            data, _ = self.ai("translator", f"Frasi:\n{listing}", max_tokens=3000)
+        except Exception:  # noqa: BLE001 - senza traduzione le frasi in inglese restano fuori dal risultato
+            return 0
+        done = 0
+        for it in data.get("items") or []:
+            try:
+                c = todo[int(it.get("n")) - 1]
+            except (TypeError, ValueError, IndexError):
+                continue
+            new = str(it.get("text") or "").strip()
+            if new and not cp.is_english(new) and sorted(re.findall(r"\d+", new)) == sorted(re.findall(r"\d+", c["text"])):
+                c["text"] = new
+                done += 1
+        return done
+
+    def final_gate(self, result: dict, evidence: list[dict]) -> None:
+        """Ultimo passo: traduzioni, nomi dei programmi e cancello di allineamento alle fonti (agents/gate.py)."""
+        from . import gate
+
+        t0 = time.perf_counter()
+        claims = result.get("claims", [])
+        translated = self.translate_english(claims)
+        names = cp.fix_program_names(claims, evidence)
+        excluded = gate.apply(result, evidence, self.run.question)
+        self.step("reviewer", status="executed", executor="local", t0=t0, output={"excluded": excluded[:60]},
+                  summary=f"Cancello finale: {len(result.get('claims', []))} affermazioni ritrovate nelle fonti, {len(excluded)} escluse"
+                          + (f", {translated} tradotte dall'inglese" if translated else "") + (f", {names} nomi corretti" if names else "") + ".")
+
     RELEVANCE_MAX = 25
 
     def check_relevance(self, claims: list[dict], evidence: list[dict]) -> list[str]:
@@ -1967,6 +2002,7 @@ def execute(db: Session, run: ResearchRun, user: User, settings: Settings, clien
         run.result = r.synthesize(evidence, analyses, skeptic_claims, checks)
         run.result["critiques"] = skeptic_claims  # i rilievi della controanalisi entrano nelle Controargomentazioni
         r.review_result(run.result, evidence, analyses)
+        r.final_gate(run.result, evidence)
         # Le correzioni della revisione modificano il dizionario già assegnato: senza questo, dopo un autoflush del database
         # (le query dei controlli) le modifiche non venivano salvate e i «da verificare» tornavano fatti.
         from sqlalchemy.orm.attributes import flag_modified

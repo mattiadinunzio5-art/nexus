@@ -390,6 +390,7 @@ _GLOSSARY = [
     (r"\bEuropean Defen[cs]e Community\b", "Comunità europea di difesa"),
     (r"\bmotosbarcator\w*|\bmotor[\u2011-]?torpedin\w*|\bmotosiluranti\b", "motosiluranti"),
     (r"\botto[\u2011-]novembre\b", "ottobre-novembre"),
+    (r"\b([Ii]l|[Ll]o|[Ll]a|[Dd]el|[Dd]ella|[Dd]al|[Nn]el|[Aa]l|[Aa]lla)\s+The\s+", r"\1 "),
 ]
 
 
@@ -1117,9 +1118,11 @@ def flag_country_referents(claims: list[dict], evidence: list[dict]) -> int:
         why = None
         for v in [x for x in _claim_values(text) if max(x) >= 10]:
             ctxs = [_item_context(e.get("text", ""), m.start()) for e in cited for m in _source_hits(e.get("text", ""), v)]
+            # «These two countries»: i paesi possono stare nella frase prima («Both in France and Italy…»)
+            wide = [figure_context(e.get("text", ""), m.start(), anaphora=True)[0] for e in cited for m in _source_hits(e.get("text", ""), v)]
             if not ctxs:
                 continue
-            if all(_ANAPHOR_C.search(x) and not any(re.search(rx, x, re.I) for _, rx in named) for x in ctxs):
+            if all(_ANAPHOR_C.search(x) for x in ctxs) and not any(re.search(rx, x, re.I) for x in wide for _, rx in named):
                 why = "la fonte parla di «" + _ANAPHOR_C.search(ctxs[0]).group(0) + "» senza nominarli: i paesi dell'affermazione non sono nella fonte"
             elif any(_NO_EARMARK.search(x) for x in ctxs) and all(not re.search(rx, x, re.I) for x in ctxs for _, rx in named):
                 why = "la fonte dice che la cifra non ha un destinatario stabilito"
@@ -1156,7 +1159,7 @@ def flag_quoted_terms(claims: list[dict], evidence: list[dict]) -> int:
             if not hits:
                 ok = False
             elif len(named) == 1:
-                ok = any(re.search(named[0][1], _item_context(cited, h), re.I) for h in hits)
+                ok = any(re.search(named[0][1], figure_context(cited, h, anaphora=True)[0] + " " + _item_context(cited, h), re.I) for h in hits)
             else:
                 ok = True
             if not ok:
@@ -1314,3 +1317,30 @@ def flag_source_date_order(claims: list[dict], evidence: list[dict]) -> int:
                          + str(c.get("note", ""))).strip()
             n += 1
     return n
+
+
+
+def fix_program_names(claims: list[dict], evidence: list[dict]) -> int:
+    """Nomi di programmi o leggi storpiati («Mutua Security Act») corretti sul nome più simile delle fonti
+    («Mutual Security Act»)."""
+    import difflib
+
+    names = {m.group(0) for e in evidence if e.get("kind") == "passage" for m in _PHRASE.finditer(e.get("text", ""))
+             if _PROGRAM.search(m.group(0))}
+    if not names:
+        return 0
+    low = {n.lower(): n for n in names}
+    fixed = 0
+    for c in claims:
+        t = c.get("text", "")
+        for m in list(_PHRASE.finditer(t)):
+            # «Il Mutua Security Act»: l'articolo a inizio frase non fa parte del nome
+            ph = re.sub(r"^(?:(?:Il|Lo|La|Le|Gli|I|Un|Una|Del|Della|Dello|Nel|Nella|Al|Alla|Dal|Dalla|Sul|Sulla)\s+)+", "", m.group(0))
+            if not _PROGRAM.search(ph) or ph.lower() in low or " " not in ph:
+                continue
+            best = difflib.get_close_matches(ph.lower(), list(low), n=1, cutoff=0.9)
+            if best:
+                t = t.replace(ph, low[best[0]])
+                fixed += 1
+        c["text"] = t
+    return fixed
