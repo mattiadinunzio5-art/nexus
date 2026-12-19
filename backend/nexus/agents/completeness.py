@@ -888,9 +888,11 @@ def add_country_gaps(claims: list[dict], evidence: list[dict], question: str) ->
             continue
         if any(c.get("type") == "missing" and re.search(rx, c.get("text", ""), re.I) for c in claims):
             continue
-        if phrases and any(re.search(rx, s, re.I) and money.search(s)
-                           for e in evidence if e.get("kind") == "passage" for s in key_sentences(e.get("text", ""), phrases)):
-            continue  # una fonte dà un importo sul tema per quel paese: non è una lacuna
+        if phrases and any(money.search(s[max(0, m.start() - 70):m.end() + 70]) and
+                           not re.search(r"next largest|successiv|subito dopo", s[max(0, m.start() - 40):m.end() + 40], re.I)
+                           for e in evidence if e.get("kind") == "passage" for s in key_sentences(e.get("text", ""), phrases)
+                           for m in re.finditer(rx, s, re.I)):
+            continue  # una fonte dà un importo sul tema per quel paese (vicino al suo nome): non è una lacuna
         what = f"di {topic}" if topic else "del tema della domanda"
         claims.append({"type": "missing", "evidence": [], "support": "none", "coverage": 0.0,
                        "text": f"Le fonti raccolte non indicano importi {what} per {name}.",
