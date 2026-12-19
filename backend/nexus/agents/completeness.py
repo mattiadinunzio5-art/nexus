@@ -764,9 +764,9 @@ def missed_key_sentences(evidence: list[dict], question: str, claims: list[dict]
                 continue
             seen.add(sent)
             if _ITEM.search(sent):  # una voce di una ripartizione «(A) … (D)»: tutta la ripartizione, con il suo totale
-                lo = max(0, t.rfind("\n\n", 0, a) + 1, a - 500)
+                lo = max(0, t.rfind("\n\n", 0, a) + 1, a - 900)
                 hi = t.find("\n\n", b)
-                sent = re.sub(r"\s+", " ", t[lo:min(len(t), b + 500) if hi < 0 else min(hi, b + 500)]).strip()[:1000]
+                sent = re.sub(r"\s+", " ", t[lo:min(len(t), b + 300) if hi < 0 else min(hi, b + 300)]).strip()[:1300]
             a2, b2 = _sentence_bounds(t, b)
             nxt = re.sub(r"\s+", " ", t[a2:b2]).strip() if b < len(t) else ""
             if nxt and len(nxt) < 400 and _MONEY_SENT.search(nxt) and re.match(r"(?:In addition|Moreover|Furthermore|Also|Of this|Of these|Inoltre)\b", nxt):
@@ -955,3 +955,139 @@ def off_topic_candidates(claims: list[dict], question: str, evidence: list[dict]
         if words and not (words & q):
             out.append(c)
     return out
+
+
+
+_PART_WORDS = re.compile(r"\b(?:di questi|di queste|di cui|tra questi|tra queste|inclus[io]|compres[io]|fra questi|parte di (?:questi|tali))\b", re.I)
+_ADDITION = re.compile(r"\b(?:in addition|besides|on top of|additional(?:ly)?|in più|inoltre)\b", re.I)
+
+
+def flag_addition_as_part(claims: list[dict], evidence: list[dict]) -> int:
+    """«Di questi contratti, la Francia ne ricevette 180 milioni» dove la fonte dice «In addition French contracts … $180
+    million»: una cifra IN PIÙ presentata come parte del totale. L'affermazione diventa «da verificare»."""
+    ev = {e["id"]: e for e in evidence}
+    n = 0
+    for c in claims:
+        text = c.get("text", "")
+        if c.get("type") not in _FACT_TYPES or not _PART_WORDS.search(text):
+            continue
+        for v in [x for x in _claim_values(text) if max(x) >= 10]:
+            ctx = next((_item_context(e.get("text", ""), m.start()) for e in (ev[i] for i in c.get("evidence", []) if i in ev)
+                        for m in _source_hits(e.get("text", ""), v) if _ADDITION.search(_item_context(e.get("text", ""), m.start()))), None)
+            if ctx:
+                c["type"] = "to_verify"
+                c["note"] = ("Nella fonte la cifra è in più rispetto al totale («" + re.sub(r"\s+", " ", ctx)[:140]
+                             + "»), non una sua parte. " + str(c.get("note", ""))).strip()
+                n += 1
+                break
+    return n
+
+
+_MONTHS_IT = {m: i + 1 for i, m in enumerate(["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto",
+                                              "settembre", "ottobre", "novembre", "dicembre"])}
+_DATE_IT = re.compile(r"\b(\d{1,2})\s+(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)"
+                      r"(?:\s+(1[5-9]\d\d|20\d\d))?", re.I)
+_FOLLOWS = re.compile(r"\b(?:in linea con|in seguito a|a seguito d|in base a|conformemente a|in attuazione d|secondo la decisione|"
+                      r"dando seguito a|per attuare|come stabilito da)", re.I)
+
+
+def flag_date_order(claims: list[dict]) -> int:
+    """Un'azione datata che seguirebbe («in linea con», «in seguito a») una decisione di una data successiva: «il 27
+    luglio 1954 … in linea con la decisione del 25 settembre 1954». Anacronismo: «da verificare»."""
+    n = 0
+    for c in claims:
+        text = c.get("text", "")
+        if c.get("type") not in _FACT_TYPES or not _FOLLOWS.search(text):
+            continue
+        dates, year = [], None
+        for m in _DATE_IT.finditer(text):
+            year = int(m.group(3)) if m.group(3) else year
+            if year:
+                dates.append((m.start(), (year, _MONTHS_IT[m.group(2).lower()], int(m.group(1)))))
+        f = _FOLLOWS.search(text)
+        before = [d for p, d in dates if p < f.start()]
+        after = [d for p, d in dates if p > f.start()]
+        if before and after and after[0] > before[0]:
+            c["type"] = "to_verify"
+            c["note"] = ("Ordine delle date incoerente: l'azione è datata prima della decisione a cui si richiama. "
+                         + str(c.get("note", ""))).strip()
+            n += 1
+    return n
+
+
+_CTRY = [("Francia", r"\bFran(?:cia|ce|ch)\b|\bfrances"), ("Italia", r"\bItal(?:ia|y|ian)"), ("Regno Unito", r"Regno Unito|United Kingdom|\bU\.?K\.?\b|Britain|British|britannic"),
+         ("Germania", r"\bGerman(?:ia|y)|tedesc"), ("Belgio", r"\bBelgi"), ("Paesi Bassi", r"Paesi Bassi|Netherlands|olandes")]
+
+
+def flag_country_figures(claims: list[dict], evidence: list[dict]) -> int:
+    """Più cifre attribuite a un paese di quante la fonte gliene dia: «per la Francia 150 milioni … e ulteriori 150
+    milioni di contingenza» quando la seconda cifra, nella fonte, è del Regno Unito."""
+    ev = {e["id"]: e for e in evidence}
+    n = 0
+    for c in claims:
+        text = c.get("text", "")
+        if c.get("type") not in _FACT_TYPES:
+            continue
+        named = [(name, rx) for name, rx in _CTRY if re.search(rx, text, re.I)]
+        if len(named) != 1:
+            continue
+        name, rx = named[0]
+        cited = [ev[i] for i in c.get("evidence", []) if i in ev and ev[i].get("kind") == "passage"]
+        counts: dict = {}
+        for v in [x for x in _claim_values(text) if max(x) >= 10]:
+            counts[frozenset(v)] = counts.get(frozenset(v), 0) + 1
+        for v, k in counts.items():
+            if k < 2:
+                continue
+            ctxs = [_item_context(e.get("text", ""), m.start()) for e in cited for m in _source_hits(e.get("text", ""), set(v))]
+            mine = sum(1 for x in ctxs if re.search(rx, x, re.I))
+            others = [nm for x in ctxs for nm, r2 in _CTRY if nm != name and re.search(r2, x, re.I) and not re.search(rx, x, re.I)]
+            if ctxs and mine < k and others:
+                c["type"] = "to_verify"
+                c["note"] = (f"La fonte attribuisce una delle cifre a {others[0]}, non a {name}. " + str(c.get("note", ""))).strip()
+                n += 1
+                break
+    return n
+
+
+_SECTORS = [(r"aeromobil|aerei\b|aeronautic|velivol", r"aircraft|airplane|aviation|aeronaut|plane|jet"),
+            (r"veicoli blindati|blindat|carri armati", r"armou?red|tank"), (r"munizion", r"ammunition|munition|shell"),
+            (r"\barmi\b|armament", r"\barms\b|weapon|armament|gun"), (r"ricambi", r"spare|parts"),
+            (r"naval|navi\b|cantier", r"ship|naval|vessel|boat|minesweeper|craft"), (r"elettronic|radar", r"electronic|radio|radar"),
+            (r"meccanica pesante|metalmeccanic|metallurgi|siderurg|acciai", r"steel|metal|engineering|machine"),
+            (r"tessil", r"textile|cloth|uniform"), (r"chimic", r"chemical|explosive")]
+
+
+def flag_unsourced_sectors(claims: list[dict], evidence: list[dict]) -> int:
+    """Settori industriali nominati da un'affermazione («aeromobili, veicoli blindati, armi e munizioni») che nessuna fonte
+    citata nomina: il settore è inventato o dedotto. «Da verificare» con l'elenco dei settori senza fonte."""
+    ev = {e["id"]: e for e in evidence}
+    n = 0
+    for c in claims:
+        text = c.get("text", "")
+        if c.get("type") not in _FACT_TYPES + ("hypothesis",):
+            continue
+        src = " ".join(ev[i].get("text", "") for i in c.get("evidence", []) if i in ev)
+        missing = [re.search(rf"(?:{it})\w*", text, re.I).group(0) for it, en in _SECTORS
+                   if re.search(it, text, re.I) and not re.search(en, src, re.I) and not re.search(it, src, re.I)]
+        if missing:
+            c["type"] = "to_verify"
+            c["note"] = (f"Settori non nominati dalle fonti citate: {', '.join(missing)}. " + str(c.get("note", ""))).strip()
+            n += 1
+    return n
+
+
+_AMOUNT_GAP = re.compile(r"ammontar|import|cifr|quant|valor|per anno|per paese|milion|miliard", re.I)
+
+
+def gap_really_disproved(gap: str, quote: str, cited: list[dict]) -> bool:
+    """Una lacuna si toglie solo se la citazione che la smentisce sta davvero nella fonte indicata e, per una lacuna sugli
+    importi, contiene un importo. Nella prova MSA «le fonti non permettono di stabilire l'ammontare dei contratti per anno»
+    era tolta citando un documento senza importi (nessun contratto in Germania)."""
+    flat = lambda t: re.sub(r"\s+", " ", (t or "").lower()).strip()  # noqa: E731
+    q = flat(quote).strip("«»\"'… .")
+    if not cited or not q or not any(q[:80] in flat(e.get("text", "")) for e in cited):
+        return False
+    if _AMOUNT_GAP.search(gap) and not _MONEY_SENT.search(quote):
+        return False
+    return True

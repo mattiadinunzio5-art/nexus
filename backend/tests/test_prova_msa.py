@@ -374,3 +374,60 @@ def test_hyphenated_topic_and_these_contracts_are_not_flagged():
     claims = [{"type": "documented_fact", "evidence": ["S1"], "text": "Il totale dei contratti di offshore procurement ammontava a 684 milioni di dollari entro il 30 giugno 1952."},
               {"type": "documented_fact", "evidence": ["S1"], "text": "Circa 600 milioni dei contratti di offshore procurement erano finanziati con fondi del programma del 1952."}]
     assert cp.flag_label_mismatch(claims, ev, Q) == 0
+
+
+# --- Quarta prova (War Room 50) -------------------------------------------------------------------------------------
+
+def test_in_addition_figure_presented_as_part_is_flagged():
+    claims = [{"type": "documented_fact", "evidence": ["E1"],
+               "text": "Di questi contratti regolari, la Francia ne ricevette circa 180 milioni di dollari come «impegno di Lisbona»."},
+              {"type": "documented_fact", "evidence": ["E1"],
+               "text": "In più ai 450 milioni, la Francia ottenne contratti per circa 180 milioni di dollari."}]
+    assert cp.flag_addition_as_part(claims, EV) == 1 and claims[0]["type"] == "to_verify" and "in più" in claims[0]["note"]
+    assert claims[1]["type"] == "documented_fact"
+
+
+def test_action_following_a_later_decision_is_an_anachronism():
+    claims = [{"type": "documented_fact", "evidence": [],
+               "text": "Il 27 luglio 1954 il Dipartimento della Difesa inviò istruzioni in linea con la decisione del Consiglio del 25 settembre 1954."},
+              {"type": "documented_fact", "evidence": [],
+               "text": "Il 30 settembre 1954 il Dipartimento della Difesa agì in linea con la decisione del 25 settembre 1954."}]
+    assert cp.flag_date_order(claims) == 1 and claims[0]["type"] == "to_verify" and claims[1]["type"] == "documented_fact"
+
+
+def test_second_figure_of_another_country_is_flagged():
+    d270 = ("Title I (Europe) requirements for fiscal year 1954: United Kingdom $400 million, of which $150 million is a contingency "
+            "for the pay-as-you-go of British forces in Germany. France $150 million off-shore procurement for Indochina equipment. "
+            "Italy $35 million for Southern Italy.")
+    ev = [{"id": "T1", "kind": "passage", "label": "d270", "text": d270}]
+    claims = [{"type": "interpretation", "evidence": ["T1"],
+               "text": "Per la Francia erano previsti 150 milioni di dollari di acquisti offshore e ulteriori 150 milioni di dollari di contingenza."},
+              {"type": "documented_fact", "evidence": ["T1"], "text": "Per la Francia erano previsti 150 milioni di dollari di acquisti offshore."}]
+    assert cp.flag_country_figures(claims, ev) == 1 and claims[0]["type"] == "to_verify" and "Regno Unito" in claims[0]["note"]
+
+
+def test_dollars_are_matched_with_the_dollar_occurrence_not_a_franc_one():
+    from nexus.agents.workflow import check_figures
+
+    src = "The French budget set aside 35 billion francs. Italy: $35 million for Southern Italy."
+    ev = [{"id": "T1", "kind": "passage", "label": "d270", "text": src}]
+    cl = [{"type": "documented_fact", "evidence": ["T1"], "text": "Per l'Italia meridionale erano previsti 35 milioni di dollari."}]
+    check_figures(cl, ev)
+    assert cl[0]["type"] == "documented_fact"
+
+
+def test_sectors_not_in_the_sources_are_flagged():
+    claims = [{"type": "interpretation", "evidence": ["E1"],
+               "text": "I contratti andarono soprattutto alla costruzione di aeromobili, veicoli blindati, armi e munizioni."}]
+    assert cp.flag_unsourced_sectors(claims, EV) == 1 and "aeromobili" in claims[0]["note"]
+    ok = [{"type": "interpretation", "evidence": ["E4"], "text": "Una parte andò ad armi per l'Indocina."}]
+    ev = EV + [{"id": "E4", "kind": "passage", "label": "d507", "text": D507B.replace("military equipment", "arms and equipment")}]
+    assert cp.flag_unsourced_sectors(ok, ev) == 0
+
+
+def test_amount_gap_is_not_dropped_by_a_quote_without_amounts():
+    erhard = [{"id": "E25", "kind": "passage", "text": "Mr. Nolting said there had as yet been no offshore procurement contracts placed in Germany for FY 54."}]
+    gap = "Le fonti non permettono di stabilire l'ammontare dei contratti di Offshore Procurement per anno e per paese."
+    assert not cp.gap_really_disproved(gap, "there had as yet been no offshore procurement contracts placed in Germany", erhard)
+    assert not cp.gap_really_disproved(gap, "contracts of $500 million were placed", erhard)  # citazione non presente nella fonte
+    assert cp.gap_really_disproved(gap, "two-thirds of the total of $450 million", EV[:1])
