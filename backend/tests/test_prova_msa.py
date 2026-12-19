@@ -470,3 +470,51 @@ def test_failed_speculation_is_dropped_and_self_contradicting_verifier_is_ignore
     assert cp.verifier_contradicts_itself("La fonte specifica che gli articoli sarebbero stati acquistati in Italia, non negli Stati Uniti.",
                                           "Tra 100 e 150 milioni di articoli sarebbero stati quasi certamente acquistati in Italia.")
     assert not cp.verifier_contradicts_itself("La fonte dice in Italia, non in Francia.", "Gli articoli furono acquistati in Francia.")
+
+
+# --- Sesta prova (War Room 52) --------------------------------------------------------------------------------------
+
+D270T = ("FY 1954 Title I (Europe) Program Requirements ( in million dollars ) United Kingdom 400 United Kingdom Contingency * 150 "
+         "European Defense Community 200 France (procurement for Indo-China) 150 France Contingency † 150 Southern Italy 35")
+
+
+def test_france_is_not_francs_and_france_contingency_is_in_the_table():
+    from nexus.agents.workflow import _currencies, check_figures
+
+    assert _currencies("France (procurement for Indo-China) 150 France Contingency") == set()
+    assert _currencies("150 billion francs") == {"franco"} and _currencies("March 1952") == set()
+    ev = [{"id": "T1", "kind": "passage", "label": "d270", "text": D270T}]
+    cl = [{"type": "documented_fact", "evidence": ["T1"], "text": "Per l'Italia meridionale erano previsti 35 milioni di dollari."},
+          {"type": "interpretation", "evidence": ["T1"], "text": "Per la Francia 150 milioni di acquisti per l'Indocina più 150 milioni di «contingency»."}]
+    check_figures(cl, ev)
+    assert cl[0]["type"] == "documented_fact"
+    assert cp.flag_quoted_terms(cl, ev) == 0 and cp.flag_country_figures(cl, ev) == 0
+
+
+def test_quoted_terms_are_compared_without_quotes_hyphens_and_translations():
+    src = ("…about two-thirds of the total of $450 million “regular” off-shore procurement contracts… so-called “Lisbon commitment” "
+           "type… full “pay as you go” for U.K. forces.")
+    ev = [{"id": "S1", "kind": "passage", "text": src}]
+    claims = [{"type": "documented_fact", "evidence": ["S1"], "text": "Contratti offshore «regolari» per 450 milioni di dollari."},
+              {"type": "documented_fact", "evidence": ["S1"], "text": "Contratti del tipo «Lisbon commitment», cioè «impegno di Lisbona»."},
+              {"type": "documented_fact", "evidence": ["S1"], "text": "Il «pay‑as‑you‑go» delle forze britanniche."}]
+    assert cp.flag_quoted_terms(claims, ev) == 0
+
+
+def test_defense_expenditure_table_described_as_war_production_and_decision_dated_later():
+    ev = EV + [{"id": "N1", "kind": "passage",
+                "text": "NSC 5433/1, approved September 25, 1954, directed a slowdown of aid to France. On July 27, 1954 the Department "
+                        "of Defense sent instructions to USCINCEUR."}]
+    claims = [{"type": "documented_fact", "evidence": ["E1"],
+               "text": "Il rapporto riporta per il Regno Unito valori di produzione bellica di 2 665, 3 865 e 4 007."},
+              {"type": "documented_fact", "evidence": ["E1"], "text": "Le spese per la difesa del Regno Unito furono di 2 665 milioni."},
+              {"type": "documented_fact", "evidence": ["N1"],
+               "text": "Il 27 luglio 1954 il Dipartimento della Difesa, a seguito della politica del NSC, inviò istruzioni a USCINCEUR."}]
+    assert cp.flag_table_title_mismatch(claims, ev) == 1 and claims[0]["type"] == "to_verify" and claims[1]["type"] == "documented_fact"
+    assert cp.flag_source_date_order(claims, ev) == 1 and claims[2]["type"] == "to_verify"
+
+
+def test_motor_torpedo_boats_and_october_november():
+    g = [{"type": "documented_fact", "text": "Dragamine e motosbarcatori, negli otto‑novembre 1954."}]
+    cp.apply_glossary(g)
+    assert g[0]["text"] == "Dragamine e motosiluranti, negli ottobre-novembre 1954."
