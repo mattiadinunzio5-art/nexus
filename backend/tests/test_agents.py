@@ -34,7 +34,8 @@ def test_local_run_executes_real_tools_and_declares_skipped_agents(client):
     run = _run(client)
     assert run["mode"] == "local" and run["provider"] == "none" and run["status"] == "awaiting_approval"
     by_agent = {s["agent"]: s for s in run["steps"]}
-    assert [s["agent"] for s in run["steps"]] == ["planner", "researcher", "historian", "economist", "quant", "skeptic", "synthesizer"]
+    assert [s["agent"] for s in run["steps"]] == ["planner", "researcher", "historian", "economist", "quant", "skeptic", "synthesizer", "reviewer"]
+    assert run["steps"][-1]["summary"].startswith("Cancello finale")
     assert by_agent["economist"]["status"] == "skipped" and by_agent["economist"]["executor"] == "none"
     assert all(s["executor"] in ("local", "none") and s["model"] == "" for s in run["steps"])
     kinds = {e["kind"] for e in run["evidence"]}

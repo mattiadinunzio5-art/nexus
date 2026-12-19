@@ -1,0 +1,170 @@
+"""Cancello finale della War Room: nel risultato entrano solo le affermazioni che si ritrovano in un punto preciso delle fonti.
+
+Una regola sola al posto di tante correzioni caso per caso. Per ogni affermazione si cerca, nelle evidenze che cita, una
+finestra (la frase della fonte con quella prima e quella dopo, oppure titolo, intestazioni e riga di una tabella) che
+contenga TUTTE le sue cifre, i paesi, le date complete e le sigle. Le cifre possono anche essere un calcolo semplice di
+quelle della finestra (due terzi di 450 = 300, una somma, una differenza). Se la finestra non c'è, l'affermazione non
+entra nel risultato: resta nell'elenco delle escluse, con il motivo, e il rapporto dice quante sono.
+
+Si escludono anche le affermazioni «da verificare», le congetture e le frasi rimaste in inglese: nel rapporto restano
+fatti ritrovabili nelle fonti, interpretazioni che non aggiungono cifre o nomi, e le lacune dichiarate.
+"""
+
+from __future__ import annotations
+
+import re
+
+from . import completeness as cp
+
+_COUNTRIES = [
+    (r"\bFrancia\b|\bfrances[ei]\b", r"\bFrance\b|\bFrench\b"), (r"\bItalia\b|\bitalian[aoie]\b", r"\bItal(?:y|ian)\b"),
+    (r"Germania|tedesc[aoih]+\b", r"German|\bBonn\b"), (r"Regno Unito|\bbritannic|\bingles", r"United Kingdom|\bU\.?\s?K\.?\b|Brit(?:ain|ish)|England|English"),
+    (r"\bBelgio\b|\bbelg[ai]", r"\bBelgi"), (r"Paesi Bassi|\bOlanda\b|olandes", r"Netherlands|Dutch|Holland"),
+    (r"\bGrecia\b|\bgrec[aoih]", r"\bGree(?:ce|k)"), (r"\bTurchia\b|\bturc[aoh]", r"\bTurk"), (r"\bSpagna\b|spagnol", r"\bSpa(?:in|nish)"),
+    (r"\bDanimarca\b|danes", r"\bDen(?:mark|ish)"), (r"\bNorvegia\b|norveges", r"\bNorw"), (r"\bPortogallo\b|portoghes", r"\bPortug"),
+    (r"\bIndocina\b", r"Indo-?China"), (r"\bJugoslavia\b", r"Yugoslav"), (r"\bIran\b", r"\bIran"), (r"\bGiappone\b", r"\bJapan"),
+]
+_ACR_MAP = {"CED": ["EDC", "European Defen"], "USA": ["U.S.", "United States", "US"], "NATO": ["NATO", "North Atlantic"],
+            "PIL": ["GDP", "GNP", "gross national", "gross domestic"], "ONU": ["UN", "United Nations"], "UEP": ["EPU"], "CECA": ["ECSC", "Coal and Steel"],
+            "OECE": ["OEEC"], "FY": ["FY", "fiscal"], "MDAP": ["MDAP", "Mutual Defense Assistance"]}
+_IT_MONTHS = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"]
+_EN_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+_FULL_DATE = re.compile(r"\b(\d{1,2})\s+(" + "|".join(_IT_MONTHS) + r")\s+(1[5-9]\d\d|20\d\d)\b", re.I)
+_SPECULATION = re.compile(r"\b(?:è plausibile che|è probabile che|è possibile che|presumibilmente|si può ipotizzare|potrebbe(?:ro)? essere stat|"
+                          r"verosimilmente|con ogni probabilità|avrebber[oa] potuto|suggerisc\w* che|lascia(?:no)? supporre|"
+                          r"must have been|would (?:include|have)|probably|presumably)\b", re.I)
+_FRACTIONS = (0.5, 1 / 3, 2 / 3, 0.25, 0.75, 0.1, 0.2)
+
+
+def _sentences_around(text: str, pos: int) -> str:
+    """La frase che contiene `pos` con quella prima e quella dopo (una domanda e la sua risposta, «these countries»)."""
+    a, b = cp._sentence_bounds(text, pos)
+    a0 = cp._sentence_bounds(text, a - 1)[0] if a > 0 else a
+    b1 = cp._sentence_bounds(text, b + 1)[1] if b < len(text) else b
+    return text[a0:b1]
+
+
+def _windows(text: str, values: list[set[float]]) -> list[tuple[str, str]]:
+    """(finestra, frase centrale) attorno a ogni punto in cui compare la prima cifra dell'affermazione."""
+    out = []
+    for m in cp._source_hits(text, values[0]):
+        ctx, table = cp.figure_context(text, m.start())
+        if table:
+            out.append((ctx, ctx))
+        else:
+            a, b = cp._sentence_bounds(text, m.start())
+            out.append((_sentences_around(text, m.start()), text[a:b]))
+    return out
+
+
+def _numbers(window: str) -> list[float]:
+    from .guard import _readings
+
+    vals: list[float] = []
+    for m in cp._NUMTOK.finditer(cp._spaces(window)):
+        vals.extend(_readings(re.sub(r"\s", "", m.group(0))))
+    return vals
+
+
+def _value_ok(cands: set[float], nums: list[float]) -> bool:
+    close = lambda a, b: abs(a - b) <= max(abs(b) * 0.02, 0.01)  # noqa: E731
+    for v in cands:
+        if any(close(v, n) for n in nums):
+            return True
+        if any(close(v, n * f) for n in nums for f in _FRACTIONS):
+            return True
+        if any(close(v, a + b) or close(v, abs(a - b)) for i, a in enumerate(nums[:40]) for b in nums[i + 1:40]):
+            return True
+        if any(close(v, a / b * 100) for a in nums[:40] for b in nums[:40] if b and a != b):  # una percentuale
+            return True
+    return False
+
+
+def _date_in(window: str, d: tuple[int, int, int]) -> bool:
+    day, month, year = d
+    en, it = _EN_MONTHS[month - 1], _IT_MONTHS[month - 1]
+    return bool(re.search(rf"\b{en}\s+{day},\s*{year}|\b{day}\s+{en}\s+{year}|\b{day}\s+{it}\s+{year}", window, re.I))
+
+
+def _acronym_ok(acr: str, window: str, forms: list[set[str]]) -> bool:
+    if re.search(rf"\b{re.escape(acr)}\b", window):
+        return True
+    if any(re.search(re.escape(x), window, re.I) for x in _ACR_MAP.get(acr, [])):
+        return True
+    return any(acr.lower() in f and cp._has(f, window) for f in forms)
+
+
+_EN_COMMON = {"the", "of", "and", "in", "to", "was", "were", "which", "this", "these", "those", "for", "with", "by", "from",
+              "received", "placed", "contracts", "million", "had", "have", "has", "its", "their", "that", "would", "been"}
+_IT_COMMON = {"il", "lo", "la", "di", "del", "della", "dei", "che", "per", "con", "nel", "nella", "fu", "è", "le", "gli", "un", "una", "dal", "alla", "e"}
+
+
+def _english(text: str) -> bool:
+    words = re.findall(r"[a-zà-ù']+", (text or "").lower())
+    en, it = sum(w in _EN_COMMON for w in words), sum(w in _IT_COMMON for w in words)
+    return len(words) >= 5 and en >= 3 and en > 2 * it
+
+
+def check(claim: dict, evidence: dict[str, dict], forms: list[set[str]]) -> str | None:
+    """None se l'affermazione si ritrova in una finestra di una fonte citata; altrimenti il motivo."""
+    text = claim.get("text", "")
+    cited = [evidence[i] for i in claim.get("evidence", []) if i in evidence and evidence[i].get("kind") in ("passage", "event")]
+    series = [evidence[i] for i in claim.get("evidence", []) if i in evidence and evidence[i].get("kind") == "series"]
+    if series and not cited:
+        return None  # i fatti sulle serie hanno già il loro controllo delle cifre (valori della finestra della serie)
+    # Le cifre, non i giorni delle date («27 luglio»): quelli si controllano con la data intera.
+    plain = _FULL_DATE.sub(lambda m: f"{m.group(2)} {m.group(3)}", text)
+    values = [v for v in cp._claim_values(plain) if max(v) >= 10 or any(x != int(x) for x in v)]
+    countries = [(re.sub(r"\\b|[^A-Za-zà-ù ]", "", it.split("|")[0]).strip().capitalize(), en) for it, en in _COUNTRIES if re.search(it, text, re.I)]
+    dates = [(int(m.group(1)), _IT_MONTHS.index(m.group(2).lower()) + 1, int(m.group(3))) for m in _FULL_DATE.finditer(text)]
+    acronyms = [a for a in dict.fromkeys(re.findall(r"\b[A-Z]{2,6}\b", text)) if a not in ("II", "III", "IV", "VI", "VII", "VIII", "IX", "XI")]
+    if not cited:
+        return "nessuna fonte citata" if (values or countries or dates) else None
+    if values:
+        windows = [w for e in cited for w in _windows(e.get("text", ""), values)]
+        if not windows:
+            return "la prima cifra non compare nelle fonti citate"
+    else:
+        windows = [(e.get("text", ""), e.get("text", "")) for e in cited]  # senza cifre: basta la fonte intera
+    heads = [e.get("text", "")[:300] + " " + str(e.get("doc_title") or "") for e in cited]  # la data del documento
+    best = None
+    for w, core in windows:
+        nums = _numbers(w)
+        missing = [f"cifra {next(iter(v)):g}" for v in values if not _value_ok(v, nums)]
+        missing += [f"paese {name}" for name, rx in countries if not re.search(rx, w, re.I)]
+        # La data nella stessa frase della cifra: «il 27 luglio … NSC 5433/1» fondeva due frasi con date diverse.
+        missing += [f"data {d[0]}/{d[1]}/{d[2]}" for d in dates if not (_date_in(core, d) or any(_date_in(h, d) for h in heads))]
+        missing += [f"sigla {a}" for a in acronyms if not _acronym_ok(a, w, forms)]
+        if not missing:
+            return None
+        if best is None or len(missing) < len(best):
+            best = missing
+    return "non si ritrova in un unico punto delle fonti: manca " + ", ".join(best or [])
+
+
+def apply(result: dict, evidence: list[dict], question: str) -> list[dict]:
+    """Toglie dal risultato le affermazioni che non passano il cancello e le restituisce (con il motivo)."""
+    ev = {e["id"]: e for e in evidence}
+    forms = cp.key_phrases(question, evidence)
+    kept, excluded = [], []
+    for c in result.get("claims", []):
+        t = c.get("type")
+        why = None
+        if t == "missing":
+            kept.append(c)
+            continue
+        if t == "to_verify":
+            why = "da verificare: " + str(c.get("note", ""))[:200]
+        elif _english(c.get("text", "")):
+            why = "frase rimasta in inglese"
+        elif _SPECULATION.search(c.get("text", "")):
+            why = "congettura"
+        else:
+            why = check(c, ev, forms)
+        if why:
+            excluded.append({"text": c.get("text", ""), "type": t, "reason": why, "evidence": c.get("evidence", [])})
+        else:
+            kept.append(c)
+    result["claims"] = kept
+    result["excluded"] = excluded
+    return excluded

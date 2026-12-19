@@ -518,3 +518,51 @@ def test_motor_torpedo_boats_and_october_november():
     g = [{"type": "documented_fact", "text": "Dragamine e motosbarcatori, negli otto‑novembre 1954."}]
     cp.apply_glossary(g)
     assert g[0]["text"] == "Dragamine e motosiluranti, negli ottobre-novembre 1954."
+
+
+# --- Cancello finale di allineamento (dopo la War Room 53) ------------------------------------------------------------
+
+D162P = ("Both in France and Italy, “politico-economic” considerations resulted in major delays. These two countries together "
+         "received about two-thirds of the total of $450 million “regular” off-shore procurement contracts placed by the U.S. in "
+         "Europe during fiscal 1952. In addition French contracts for matériel in the amount of about $180 million were taken on "
+         "under the so-called “Lisbon commitment” type of off-shore procurement.")
+GREEK = ("…restrict military effectiveness to the maintenance of internal order. Cumulative deliveries to the three countries "
+         "against FY 1950–52 programs amounted to $320 million—36% of the total programmed amount. The admission of Greece and Turkey…")
+STASSEN = "Mr. Stassen asked how much ammunition is in the $400 million; Mr. Voorhees replied only about $13 million."
+NSC = ("On July 27, 1954 the Department of Defense sent instructions to USCINCEUR to suspend all proposed awards. "
+       "Later, NSC 5433/1 of September 25, 1954 directed a slowdown of aid to France.")
+
+
+def test_final_gate_keeps_what_is_in_one_place_and_drops_the_rest():
+    from nexus.agents import gate
+
+    ev = [{"id": "P1", "kind": "passage", "text": D162P}, {"id": "G1", "kind": "passage", "text": GREEK},
+          {"id": "S1", "kind": "passage", "text": STASSEN}, {"id": "N1", "kind": "passage", "text": NSC}]
+    good = [
+        "Nel FY 1952 Francia e Italia ricevettero insieme circa due terzi dei 450 milioni di dollari di contratti OSP «regolari», cioè circa 300 milioni.",
+        "In più, la Francia ebbe contratti per circa 180 milioni di dollari del tipo «Lisbon commitment».",
+        "Dei 400 milioni di dollari, solo circa 13 milioni erano per munizioni.",
+        "Il 27 luglio 1954 il Dipartimento della Difesa sospese i contratti proposti, con istruzioni a USCINCEUR.",
+    ]
+    bad = [
+        ("Le consegne a Francia, Italia e Germania occidentale ammontarono a 320 milioni di dollari.", "G1"),
+        ("Il 27 luglio 1954, a seguito della direttiva NSC 5433/1, il Dipartimento sospese i contratti.", "N1"),
+        ("These two countries received two-thirds of the $450 million regular contracts placed in Europe.", "P1"),
+        ("È plausibile che i 180 milioni siano andati alla cantieristica francese.", "P1"),
+    ]
+    claims = [{"type": "documented_fact", "text": t, "evidence": [e]} for t, e in zip(good, ["P1", "P1", "S1", "N1"])]
+    claims += [{"type": "documented_fact", "text": t, "evidence": [e]} for t, e in bad]
+    claims += [{"type": "to_verify", "text": "Una cifra da controllare: 999 milioni.", "evidence": ["P1"]},
+               {"type": "missing", "text": "Le fonti non indicano importi OSP per il Regno Unito.", "evidence": []}]
+    result = {"claims": claims}
+    excluded = gate.apply(result, ev, Q)
+    kept = [c["text"] for c in result["claims"]]
+    assert kept == good + ["Le fonti non indicano importi OSP per il Regno Unito."]
+    assert len(excluded) == 5 and all(x["reason"] for x in excluded)
+    assert "paese Francia" in excluded[0]["reason"] and "data 27/7/1954" in excluded[1]["reason"]
+
+
+def test_program_names_are_fixed_on_the_sources():
+    claims = [{"type": "documented_fact", "text": "Il Mutua Security Act del 1951 autorizzò i fondi."}]
+    ev = [{"id": "L1", "kind": "passage", "text": "An Act to maintain the security of the United States, the Mutual Security Act of 1951."}]
+    assert cp.fix_program_names(claims, ev) == 1 and claims[0]["text"].startswith("Il Mutual Security Act")

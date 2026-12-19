@@ -62,6 +62,9 @@ mancanti che invece le evidenze contengono. Per ogni cifra controlla a che cosa 
 frase che la introduce, unità million/billion): se l'affermazione la attribuisce a un altro programma, fondo, scopo o
 beneficiario, segnalalo citando l'evidenza. Ogni critica è un'affermazione di tipo interpretation o hypothesis che cita le
 evidenze pertinenti.\n""" + CLAIM_FORMAT,
+    "translator": BASE + """Ruolo: TRADUTTORE. Ricevi frasi numerate rimaste in inglese. Traducile in italiano corretto e naturale, lasciando
+identici numeri, date, nomi propri e sigle (traduci i nomi dei paesi). Non aggiungere né togliere informazioni.
+Rispondi SOLO con JSON: {"items": [{"n": 1, "text": "frase in italiano"}]}.\n""",
     "relevance": BASE + """Ruolo: CONTROLLO DI PERTINENZA. Ricevi una domanda di ricerca e delle affermazioni numerate tratte dalle fonti.
 Per ognuna decidi se aiuta a rispondere alla domanda (anche come contesto necessario: la legge che istituisce il programma,
 le cifre del programma, i paesi e le imprese della domanda) oppure se parla d'altro (es. regole sul personale, stipendi,
