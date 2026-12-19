@@ -573,9 +573,11 @@ def check_figures(claims: list[dict], evidence: list[dict], removed: list[str] |
                             found = True
                     continue
                 et = e.get("text", "")
-                for w, epos in _figures(et):
-                    if abs(w - v) > max(abs(v) * 0.001, 0.0001):
-                        continue
+                # Se la cifra compare più volte nella fonte, si confronta la valuta con l'occorrenza che concorda (se c'è):
+                # prima contava solo la prima («35 billion francs» prima di «$35 million»).
+                hits = [(w, epos) for w, epos in _figures(et) if abs(w - v) <= max(abs(v) * 0.001, 0.0001)]
+                agree = [(w, epos) for w, epos in hits if (oc := _currency_at(text, pos)) and _currency_at(et, epos) == oc]
+                for w, epos in (agree or hits)[:1] or []:
                     found = True
                     near_e = et[max(0, epos - 80):epos + 80]
                     cc, ce = _currencies(near_c), _currencies(near_e)
@@ -1100,7 +1102,7 @@ class Runner:
                   output={"counts": dict(counts)}, issues=issues)
         return evidence, issues
 
-    def _key_chunks(self, doc_ids: list[int], limit: int = 6) -> list:
+    def _key_chunks(self, doc_ids: list[int], limit: int = 8) -> list:
         """I passaggi con più frasi che nominano il tema della domanda e un importo (al massimo 3 per documento)."""
         from ..core import library
         from ..models import Document, DocumentChunk
@@ -1117,15 +1119,29 @@ class Runner:
             return []
         scored = sorted(((n, c) for c in chunks if (n := len(cp.key_sentences(c.text, phrases)))),
                         key=lambda x: (-x[0], x[1].document_id, x[1].ordinal))
+        # Prima il passaggio migliore di ogni documento, poi gli altri: nella prova MSA i sei posti andavano tutti ai
+        # documenti con molte frasi sull'OSP e la ripartizione dei 500 milioni alla Francia (d507) restava fuori.
+        firsts, seen_docs = [], set()
+        for n, c in scored:
+            if c.document_id not in seen_docs:
+                seen_docs.add(c.document_id)
+                firsts.append((n, c))
+        ordered = firsts + [x for x in scored if x not in firsts]
+        by_pos = {(c.document_id, c.ordinal): c for c in chunks}
         out, per = [], Counter()
-        for _, c in scored:
+        for _, c in ordered:
             if per[c.document_id] >= 3:
                 continue
             per[c.document_id] += 1
             d = docs[c.document_id]
             s = self.db.get(Source, d.source_id) if d.source_id else None
             label = format_citation(s) if s else f"{d.title} [documento senza scheda bibliografica]"
-            out.append(Passage(c.id, d.id, d.title, c.page, c.locator, c.text, 0.0, c.injection_flag, label))
+            text = c.text
+            prev = by_pos.get((c.document_id, c.ordinal - 1))
+            if prev is not None and re.match(r"\s*\((?:[B-H]|[2-9])\)", c.text):
+                # «(D) Remaining $200 million …»: le voci (A)-(C) e il totale stanno nel passaggio prima.
+                text = prev.text[-(PASSAGE_CHARS - 220):] + "\n" + c.text[:200]
+            out.append(Passage(c.id, d.id, d.title, c.page, c.locator, text, 0.0, c.injection_flag, label))
             if len(out) >= limit:
                 break
         return out
@@ -1556,6 +1572,8 @@ class Runner:
             wrong_figs = check_figures(claims, evidence, removed)
             wrong_figs += cp.flag_label_mismatch(claims, evidence, self.run.question) + cp.flag_region_scope(claims, evidence)
             wrong_figs += cp.flag_topic_reassigned(claims, evidence, self.run.question)
+            wrong_figs += cp.flag_addition_as_part(claims, evidence) + cp.flag_date_order(claims) + cp.flag_country_figures(claims, evidence)
+            wrong_figs += cp.flag_unsourced_sectors(claims, evidence)
             wrong_figs += check_event_dates(claims, evidence, removed) + flag_anachronisms(claims)
             gap_added = missing_from_frequency(claims, evidence, self.run.question)
             misattributed = cp.flag_misattribution(claims, evidence)
@@ -1785,7 +1803,8 @@ class Runner:
                 if c is None or c.get("_drop"):
                     continue
                 verdict = chk.get("verdict")
-                if verdict == "contradicted" and str(chk.get("evidence", "")).strip() in ids and str(chk.get("quote", "")).strip():
+                if verdict == "contradicted" and str(chk.get("evidence", "")).strip() in ids and str(chk.get("quote", "")).strip() \
+                        and cp.gap_really_disproved(c.get("text", ""), str(chk["quote"]), [e for e in evidence if e["id"] == str(chk["evidence"]).strip()]):
                     c["_drop"] = True
                     self.gap_notes.append(f"«{c['text'][:120]}» — smentita da {chk['evidence']}: «{str(chk['quote'])[:160]}»")
                     n_drop += 1
