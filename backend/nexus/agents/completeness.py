@@ -868,6 +868,20 @@ _Q_COUNTRY = [("Italia", r"\bItal(?:ia|y|ian)"), ("Francia", r"\bFran(?:cia|ce|c
               ("Norvegia", r"Norvegia|Norway"), ("Grecia", r"Grecia|Greece"), ("Turchia", r"Turchia|Turkey")]
 
 
+def _clauses(text: str) -> list[str]:
+    # «…150 milioni per il Regno Unito per la contingenza e 150 milioni di offshore procurement per la Francia»: due importi.
+    return [x for x in re.split(r";|\(\s*[a-hA-H1-9]\s*\)|,\s+(?:and|e|mentre|while|with)\s+|—|\s+(?:e|and)\s+(?=(?:\$\s?)?\d)", text or "")
+            if x.strip()]
+
+
+def _country_amount(clause: str, rx: str, money, phrases: list[set[str]]) -> bool:
+    if not re.search(rx, clause, re.I) or not money.search(clause):
+        return False
+    if re.search(r"next largest|successiv|subito dopo", clause, re.I):
+        return False
+    return not phrases or any(_has(f, clause) for f in phrases)
+
+
 def add_country_gaps(claims: list[dict], evidence: list[dict], question: str) -> int:
     """La domanda chiede importi per paese e che cosa le fonti non permettono di stabilire: per ogni paese della domanda
     senza un importo né nelle affermazioni né in una frase delle fonti sul tema, si aggiunge il dato mancante. Nella prova
@@ -880,19 +894,17 @@ def add_country_gaps(claims: list[dict], evidence: list[dict], question: str) ->
     money = re.compile(r"\$\s?\d|\d[\d.,\s]*\s?(?:million|billion|milion|miliard)", re.I)
     added = 0
     for name, rx in asked:
-        # Un importo DEL paese: cifra e paese vicini nella frase («…684 milioni… con Italia e Regno Unito subito dopo» non è
-        # un importo per il Regno Unito).
-        if any(c.get("type") in _FACT_TYPES + ("to_verify",) and any(money.search(c["text"][max(0, m.start() - 70):m.end() + 70]) and
-               not re.search(r"successiv|subito dopo|next", c["text"][max(0, m.start() - 40):m.end() + 40], re.I)
-               for m in re.finditer(rx, c.get("text", ""), re.I)) for c in claims):
+        # Un importo DEL paese sul tema: paese, cifra e tema nella stessa proposizione («$150 million for U.K. to cover the
+        # contingency…» non è un importo OSP; «…con Italia e Regno Unito subito dopo» non è un importo per il Regno Unito).
+        if any(c.get("type") in _FACT_TYPES + ("to_verify",) and any(_country_amount(cl, rx, money, phrases) for cl in _clauses(c.get("text", "")))
+               for c in claims):
             continue
         if any(c.get("type") == "missing" and re.search(rx, c.get("text", ""), re.I) for c in claims):
             continue
-        if phrases and any(money.search(s[max(0, m.start() - 70):m.end() + 70]) and
-                           not re.search(r"next largest|successiv|subito dopo", s[max(0, m.start() - 40):m.end() + 40], re.I)
+        if phrases and any(_country_amount(cl, rx, money, phrases)
                            for e in evidence if e.get("kind") == "passage" for s in key_sentences(e.get("text", ""), phrases)
-                           for m in re.finditer(rx, s, re.I)):
-            continue  # una fonte dà un importo sul tema per quel paese (vicino al suo nome): non è una lacuna
+                           for cl in _clauses(s)):
+            continue  # una fonte dà un importo sul tema per quel paese: non è una lacuna
         what = f"di {topic}" if topic else "del tema della domanda"
         claims.append({"type": "missing", "evidence": [], "support": "none", "coverage": 0.0,
                        "text": f"Le fonti raccolte non indicano importi {what} per {name}.",
