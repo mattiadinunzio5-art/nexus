@@ -477,7 +477,10 @@ def _explained(paras: list[str], vals: list[float]) -> bool:
     """Un paragrafo che nomina almeno due delle cifre in conflitto e spiega la differenza (fonti, definizioni, prezzi)."""
     def has(p: str, v: float) -> bool:
         return any(x in p for x in {f"{v:g}", f"{v:g}".replace(".", ",")})
-    return any(sum(has(p, v) for v in vals) >= 2 and _EXPLAIN.search(p) for p in paras)
+    # Il rapporto mette un'affermazione per riga: la spiegazione può stare nella riga accanto (684 milioni in totale, poi
+    # «circa 600 milioni … finanziati con fondi del 1952»), quindi si guardano anche tre righe consecutive.
+    groups = paras + ["\n".join(paras[i:i + 3]) for i in range(len(paras))]
+    return any(sum(has(p, v) for v in vals) >= 2 and _EXPLAIN.search(p) for p in groups)
 
 
 def _content_coverage(db: Session, user: User, r: Report) -> list[CheckItem]:
@@ -1197,6 +1200,8 @@ def _report_claims(claims: list[dict], run, year_of=None) -> list[dict]:
         if re.search(r"\d", c.get("text", "")) and doc(c) - covered:
             out.append(c)
             covered |= doc(c)
+    # Le tappe in ordine di anno (un'affermazione reintegrata non va in fondo, dopo il 1954).
+    out.sort(key=lambda c: (c.get("stage") or "9999")[:4] if (c.get("stage") or "")[:4].isdigit() else "9999")
     # Anno delle tappe dalla data dei documenti (una War Room vecchia aveva «1954» per un memorandum del 1952).
     for c in out:
         st = c.get("stage")
@@ -1212,7 +1217,7 @@ def _report_claims(claims: list[dict], run, year_of=None) -> list[dict]:
     return out
 
 
-def _question_gaps(run, claims: list[dict]) -> list[dict]:
+def _question_gaps(run, claims: list[dict], more: list[dict] | None = None) -> list[dict]:
     """La domanda chiede che cosa le fonti non permettono di stabilire, ma il rapporto non dichiara lacune: si aggiungono
     quelle che si possono dimostrare (nessun importo sul tema per un paese della domanda; nessuna impresa nominata)."""
     from ..agents import completeness as cp
@@ -1223,7 +1228,9 @@ def _question_gaps(run, claims: list[dict]) -> list[dict]:
     phrases = cp.key_phrases(run.question, run.evidence)
     topical = [c for c in shown if not phrases or any(cp._has(f, c.get("text", "")) for f in phrases)]
     gaps: list[dict] = []
-    cp.add_country_gaps(topical, run.evidence, run.question)
+    # Si guardano anche gli altri passaggi dei documenti raccolti: una lacuna non si dichiara se un documento del progetto
+    # ha l'importo (i 112 milioni «Plan K» per il Regno Unito stavano in un passaggio non scelto come evidenza).
+    cp.add_country_gaps(topical, list(run.evidence) + list(more or []), run.question)
     gaps += [c for c in topical if c.get("type") == "missing"]
     if re.search(r"\bimpres", run.question or "", re.I) and not any(_FIRMS.search(c.get("text", "")) for c in shown) \
             and not any(_FIRMS.search(e.get("text", "")) for e in run.evidence if e.get("kind") == "passage"):
@@ -1368,7 +1375,12 @@ def from_research_run(db: Session, user: User, run_id: int, settings=None, draft
         money = [c for c in claims if c.get("type") == "documented_fact" and re.search(r"\d[\d.,\s]*\s?(?:milion|miliard)", c.get("text", ""))]
         extra = " ".join(c["text"].rstrip(".") + "." for c in money[:3])
         abstract = (abstract + " " + extra).strip() if extra else abstract
-    claims += _question_gaps(run, claims)
+    from ..models import DocumentChunk
+
+    doc_ids = {(e.get("ref") or {}).get("document_id") for e in run.evidence if e.get("kind") == "passage"} - {None}
+    more = [{"kind": "passage", "text": ch.text, "doc_title": (db.get(Document, ch.document_id).title if db.get(Document, ch.document_id) else "")}
+            for ch in db.scalars(select(DocumentChunk).where(DocumentChunk.document_id.in_(doc_ids)))] if doc_ids else []
+    claims += _question_gaps(run, claims, more)
     series_labels = " ".join(e.get("label", "") for e in run.evidence if e.get("kind") == "series")
     if re.search(r"\bGermany\b", series_labels) and not re.search(r"West|Federal|FRG", series_labels):
         abstract = re.sub(r"\bGermania (?:occidentale|Ovest)\b", "Germania", abstract)

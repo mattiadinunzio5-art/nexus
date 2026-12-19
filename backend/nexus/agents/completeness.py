@@ -882,6 +882,23 @@ def _country_amount(clause: str, rx: str, money, phrases: list[set[str]]) -> boo
     return not phrases or any(_has(f, clause) for f in phrases)
 
 
+def _amount_near_country(text: str, rx: str, money) -> bool:
+    """Un importo con il paese a non più di 40 caratteri, che non sia «next largest» («contracts are being made with the
+    British for $112 million in Plan K»)."""
+    # Nella stessa proposizione, e non un aiuto («Austria, Germany, and the Netherlands with $100 million to $200 million
+    # each» di mutual-security aid; «…forces in Germany, and (b) $150 million for France»).
+    # (frasi divise sui punti che chiudono una frase: «U.K. to cover» non chiude la frase)
+    for sent in re.split(r"(?<=[a-z0-9\]][.;])\s+(?=[A-Z])", text or ""):
+        for cl in _clauses(sent):
+            if re.search(r"\baid\b|assistance|defen[cs]e support|contingenc|aiut|assistenz|contingenz", cl, re.I):
+                continue
+            for m in money.finditer(cl):
+                near = cl[max(0, m.start() - 40):m.end() + 40]
+                if re.search(rx, near, re.I) and not re.search(r"next largest|successiv|subito dopo", near, re.I):
+                    return True
+    return False
+
+
 def add_country_gaps(claims: list[dict], evidence: list[dict], question: str) -> int:
     """La domanda chiede importi per paese e che cosa le fonti non permettono di stabilire: per ogni paese della domanda
     senza un importo né nelle affermazioni né in una frase delle fonti sul tema, si aggiunge il dato mancante. Nella prova
@@ -905,6 +922,9 @@ def add_country_gaps(claims: list[dict], evidence: list[dict], question: str) ->
                            for e in evidence if e.get("kind") == "passage" for s in key_sentences(e.get("text", ""), phrases)
                            for cl in _clauses(s)):
             continue  # una fonte dà un importo sul tema per quel paese: non è una lacuna
+        if phrases and any(_amount_near_country(e.get("text", ""), rx, money) for e in evidence
+                           if e.get("kind") == "passage" and any(_has(f, e.get("text", "") + " " + str(e.get("doc_title") or "")) for f in phrases)):
+            continue  # in un documento sul tema un importo sta accanto al paese («with the British for $112 million in Plan K»)
         what = f"di {topic}" if topic else "del tema della domanda"
         claims.append({"type": "missing", "evidence": [], "support": "none", "coverage": 0.0,
                        "text": f"Le fonti raccolte non indicano importi {what} per {name}.",
