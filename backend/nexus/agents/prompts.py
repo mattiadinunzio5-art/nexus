@@ -8,6 +8,7 @@ LEXICON = """Lessico delle fonti in inglese: «In addition», «besides», «on 
 «requirements», «request», «estimated needs» = fabbisogni o richieste di bilancio, non stanziamenti; «obligated»,
 «obligations» (fondi) = impegnati, impegni; «European Defence Community (EDC)» = Comunità europea di difesa (CED).
 «motor torpedo boats» = motosiluranti; «minesweepers» = dragamine; «October-November» = ottobre-novembre.
+«Gross National Product» (GNP) = prodotto nazionale lordo (PNL), non PIL; «Gross Domestic Product» = PIL.
 L'anno fiscale (FY) di una cifra è quello scritto nella fonte o della data del documento, non quello della raccolta.
 """
 
