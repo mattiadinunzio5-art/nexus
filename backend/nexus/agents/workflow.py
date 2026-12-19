@@ -1559,6 +1559,7 @@ class Runner:
         except Exception as exc:  # noqa: BLE001
             gaps_dropped, gaps_narrowed = 0, 0
             self.step("gap_checker", status="failed", executor="local", summary="Controllo delle lacune non riuscito.", error=str(exc)[:300])
+        speculation: list[str] = []
         try:
             restored = self._restore_uncovered(claims, evidence, analyses or {})
             linked = link_article_sources(claims, evidence)
@@ -1573,7 +1574,10 @@ class Runner:
             wrong_figs += cp.flag_label_mismatch(claims, evidence, self.run.question) + cp.flag_region_scope(claims, evidence)
             wrong_figs += cp.flag_topic_reassigned(claims, evidence, self.run.question)
             wrong_figs += cp.flag_addition_as_part(claims, evidence) + cp.flag_date_order(claims) + cp.flag_country_figures(claims, evidence)
-            wrong_figs += cp.flag_unsourced_sectors(claims, evidence)
+            wrong_figs += cp.flag_unsourced_sectors(claims, evidence) + cp.flag_country_referents(claims, evidence)
+            wrong_figs += cp.flag_quoted_terms(claims, evidence)
+            cp.fix_acronyms(claims, evidence)
+            speculation = cp.drop_failed_speculation(claims)
             wrong_figs += check_event_dates(claims, evidence, removed) + flag_anachronisms(claims)
             gap_added = missing_from_frequency(claims, evidence, self.run.question)
             misattributed = cp.flag_misattribution(claims, evidence)
@@ -1608,6 +1612,8 @@ class Runner:
             notes.append(f"{linked} citazioni di articoli collegate al testo che li contiene.")
         if recheck:
             notes.append(f"{recheck} «dati mancanti» riclassificati: i documenti del progetto sembrano contenerli (da verificare).")
+        if speculation:
+            notes.append(f"{len(speculation)} congetture senza appoggio nelle fonti tolte: " + " | ".join(speculation[:2]))
         if off_topic:
             notes.append(f"{len(off_topic)} affermazioni fuori tema tolte (controllo di pertinenza): " + " | ".join(off_topic[:3]))
         if units:
@@ -1714,6 +1720,8 @@ class Runner:
                     c["text"] = fixed
                 if chk.get("verdict") in ("partial", "unsupported") and _absence_disproved(chk, c, ev):
                     continue  # «la fonte non contiene la cifra», ma tutte le cifre ci sono: il verificatore ha letto male
+                if chk.get("verdict") in ("partial", "unsupported") and cp.verifier_contradicts_itself(str(chk.get("reason", "")), c["text"]):
+                    continue  # «la fonte dice in Italia, non negli Stati Uniti» su una frase che dice già «in Italia»
                 if chk.get("verdict") in ("partial", "unsupported") and _derived_only(chk, c, ev):
                     continue  # solo un calcolo corretto (variazione percentuale) sui valori della fonte
                 if chk.get("verdict") in ("partial", "unsupported"):
