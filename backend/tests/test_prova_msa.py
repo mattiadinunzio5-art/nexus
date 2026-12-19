@@ -431,3 +431,42 @@ def test_amount_gap_is_not_dropped_by_a_quote_without_amounts():
     assert not cp.gap_really_disproved(gap, "there had as yet been no offshore procurement contracts placed in Germany", erhard)
     assert not cp.gap_really_disproved(gap, "contracts of $500 million were placed", erhard)  # citazione non presente nella fonte
     assert cp.gap_really_disproved(gap, "two-thirds of the total of $450 million", EV[:1])
+
+
+# --- Quinta prova (War Room 51) -------------------------------------------------------------------------------------
+
+def test_the_three_countries_are_not_france_italy_germany_and_no_earmarking():
+    greek = ("…restrict military effectiveness to the maintenance of internal order. Cumulative deliveries to the three countries "
+             "against FY 1950–52 programs amounted to $320 million—36% of the total programmed amount. The admission of Greece "
+             "and Turkey into NATO…")
+    edc = "The Title includes $200 million for the European Defence Community, without any earmarking as to the ultimate recipient of these funds."
+    ev = [{"id": "G1", "kind": "passage", "text": greek}, {"id": "C1", "kind": "passage", "text": edc}]
+    claims = [{"type": "documented_fact", "evidence": ["G1"],
+               "text": "Le consegne cumulative ai tre paesi (Francia, Italia e Germania occidentale) ammontarono a 320 milioni di dollari."},
+              {"type": "interpretation", "evidence": ["C1"],
+               "text": "Il titolo includeva 200 milioni di dollari per la CED, in pratica destinati alla Germania Ovest."},
+              {"type": "documented_fact", "evidence": ["E1"], "text": "Francia e Italia ricevettero circa due terzi dei 450 milioni di dollari."}]
+    assert cp.flag_country_referents(claims, ev + EV) == 2
+    assert claims[0]["type"] == claims[1]["type"] == "to_verify" and claims[2]["type"] == "documented_fact"
+
+
+def test_quoted_term_of_another_country_and_acronym_typo():
+    d270 = ("United Kingdom: $400 million, of which $150 million is a \"contingency\" for British forces in Germany. "
+            "France: the remaining $150 million, plus the $150 million originally assumed, for off-shore procurement. "
+            "Instructions were sent to USCINCEUR.")
+    ev = [{"id": "T1", "kind": "passage", "text": d270}]
+    claims = [{"type": "documented_fact", "evidence": ["T1"],
+               "text": "Per la Francia erano previsti 150 milioni di dollari di offshore procurement e altri 150 milioni di «contingency»."},
+              {"type": "documented_fact", "evidence": ["T1"], "text": "Per il Regno Unito 150 milioni erano una «contingency»."},
+              {"type": "documented_fact", "evidence": ["T1"], "text": "Le istruzioni furono inviate a USCONCEUR."}]
+    assert cp.flag_quoted_terms(claims, ev) == 1 and claims[0]["type"] == "to_verify" and claims[1]["type"] == "documented_fact"
+    assert cp.fix_acronyms(claims, ev) == 1 and "USCINCEUR" in claims[2]["text"]
+
+
+def test_failed_speculation_is_dropped_and_self_contradicting_verifier_is_ignored():
+    claims = [{"type": "to_verify", "text": "È plausibile che una parte dei 38.150.000 $ sia stata usata per contratti con imprese italiane."},
+              {"type": "to_verify", "text": "I 684 milioni comprendevano contratti in Francia."}]
+    assert len(cp.drop_failed_speculation(claims)) == 1 and len(claims) == 1
+    assert cp.verifier_contradicts_itself("La fonte specifica che gli articoli sarebbero stati acquistati in Italia, non negli Stati Uniti.",
+                                          "Tra 100 e 150 milioni di articoli sarebbero stati quasi certamente acquistati in Italia.")
+    assert not cp.verifier_contradicts_itself("La fonte dice in Italia, non in Francia.", "Gli articoli furono acquistati in Francia.")

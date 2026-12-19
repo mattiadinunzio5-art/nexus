@@ -1091,3 +1091,132 @@ def gap_really_disproved(gap: str, quote: str, cited: list[dict]) -> bool:
     if _AMOUNT_GAP.search(gap) and not _MONEY_SENT.search(quote):
         return False
     return True
+
+
+
+_ANAPHOR_C = re.compile(r"\b(?:the|these|those|both)\s+(?:(?:two|three|four|five|six|several|other)\s+)?countries\b(?!\s*\[)", re.I)
+_NO_EARMARK = re.compile(r"without (?:any )?earmark|not (?:been )?earmarked|no earmarking|unallocated|not allocated|senza (?:alcuna )?destinazione", re.I)
+
+
+def flag_country_referents(claims: list[dict], evidence: list[dict]) -> int:
+    """Paesi che la fonte non nomina accanto alla cifra: «the three countries» sciolto in «Francia, Italia e Germania»
+    (erano Grecia, Turchia e Iran), o un destinatario («in pratica alla Germania Ovest») dove la fonte dice «without any
+    earmarking as to the ultimate recipient». L'affermazione diventa «da verificare»."""
+    ev = {e["id"]: e for e in evidence}
+    n = 0
+    for c in claims:
+        text = c.get("text", "")
+        if c.get("type") not in _FACT_TYPES + ("hypothesis",):
+            continue
+        named = [(nm, rx) for nm, rx in _CTRY if re.search(rx, text, re.I)]
+        if not named:
+            continue
+        cited = [ev[i] for i in c.get("evidence", []) if i in ev and ev[i].get("kind") == "passage"]
+        why = None
+        for v in [x for x in _claim_values(text) if max(x) >= 10]:
+            ctxs = [_item_context(e.get("text", ""), m.start()) for e in cited for m in _source_hits(e.get("text", ""), v)]
+            if not ctxs:
+                continue
+            if all(_ANAPHOR_C.search(x) and not any(re.search(rx, x, re.I) for _, rx in named) for x in ctxs):
+                why = "la fonte parla di «" + _ANAPHOR_C.search(ctxs[0]).group(0) + "» senza nominarli: i paesi dell'affermazione non sono nella fonte"
+            elif any(_NO_EARMARK.search(x) for x in ctxs) and all(not re.search(rx, x, re.I) for x in ctxs for _, rx in named):
+                why = "la fonte dice che la cifra non ha un destinatario stabilito"
+            if why:
+                break
+        if why:
+            c["type"] = "to_verify"
+            c["note"] = (f"Paesi non sostenuti: {why}. " + str(c.get("note", ""))).strip()
+            n += 1
+    return n
+
+
+_QUOTED = re.compile(r"[«\"“]([^»\"”]{3,40})[»\"”]")
+
+
+def flag_quoted_terms(claims: list[dict], evidence: list[dict]) -> int:
+    """Un termine della fonte citato tra virgolette («contingency») che le fonti citate non usano accanto al paese
+    dell'affermazione: la «contingency» del Regno Unito attribuita alla Francia."""
+    ev = {e["id"]: e for e in evidence}
+    n = 0
+    for c in claims:
+        text = c.get("text", "")
+        if c.get("type") not in _FACT_TYPES:
+            continue
+        terms_q = [t.strip() for t in _QUOTED.findall(text) if is_english(t + " the of and") or re.fullmatch(r"[A-Za-z][A-Za-z\- ]+", t.strip())]
+        if not terms_q:
+            continue
+        named = [(nm, rx) for nm, rx in _CTRY if re.search(rx, text, re.I)]
+        cited = " \n".join(ev[i].get("text", "") for i in c.get("evidence", []) if i in ev)
+        for t in terms_q:
+            hits = [m.start() for m in re.finditer(re.escape(t), cited, re.I)]
+            if not hits:
+                ok = False
+            elif len(named) == 1:
+                ok = any(re.search(named[0][1], _item_context(cited, h), re.I) for h in hits)
+            else:
+                ok = True
+            if not ok:
+                c["type"] = "to_verify"
+                where = f" per {named[0][0]}" if len(named) == 1 and hits else ""
+                c["note"] = (f"Il termine «{t}» non compare nelle fonti citate{where}. " + str(c.get("note", ""))).strip()
+                n += 1
+                break
+    return n
+
+
+def fix_acronyms(claims: list[dict], evidence: list[dict]) -> int:
+    """Sigle scritte male rispetto alla fonte («USCONCEUR» per «USCINCEUR»): se la sigla non compare nelle fonti citate e
+    una sigla delle fonti differisce di una o due lettere, si usa quella della fonte."""
+    ev = {e["id"]: e for e in evidence}
+    fixed = 0
+
+    def close(a: str, b: str) -> bool:
+        if a == b or abs(len(a) - len(b)) > 1:
+            return False
+        if len(a) == len(b):
+            return sum(x != y for x, y in zip(a, b)) <= 2
+        long, short = (a, b) if len(a) > len(b) else (b, a)
+        return any(long[:i] + long[i + 1:] == short for i in range(len(long)))
+    for c in claims:
+        text = c.get("text", "")
+        src = " ".join(ev[i].get("text", "") for i in c.get("evidence", []) if i in ev)
+        if not src:
+            continue
+        known = set(re.findall(r"\b[A-Z]{5,12}\b", src))
+        for acr in set(re.findall(r"\b[A-Z]{5,12}\b", text)) - known:
+            cand = [k for k in known if close(acr, k)]
+            if len(cand) == 1:
+                text = re.sub(rf"\b{acr}\b", cand[0], text)
+                c["note"] = (f"Sigla corretta sulla fonte ({acr} → {cand[0]}). " + str(c.get("note", ""))).strip()
+                fixed += 1
+        c["text"] = text
+    return fixed
+
+
+_SPECULATION = re.compile(r"\b(?:è plausibile che|è probabile che|è possibile che|presumibilmente|si può ipotizzare|potrebbe(?:ro)? essere stat|"
+                          r"verosimilmente|con ogni probabilità)\b", re.I)
+
+
+def drop_failed_speculation(claims: list[dict]) -> list[str]:
+    """Congetture («è plausibile che una parte dei 38 milioni sia andata a imprese italiane») che il verificatore o i
+    controlli hanno già declassato: non sono dati da verificare ma ipotesi senza appoggio, e si tolgono."""
+    out, removed = [], []
+    for c in claims:
+        if c.get("type") == "to_verify" and _SPECULATION.search(c.get("text", "")):
+            removed.append(c["text"][:120])
+            continue
+        out.append(c)
+    claims[:] = out
+    return removed
+
+
+def verifier_contradicts_itself(reason: str, claim: str) -> bool:
+    """Il verificatore scrive «la fonte dice X, non Y» quando l'affermazione dice già X e non Y («acquistati in Italia, non
+    negli Stati Uniti» su una frase che dice «in Italia»): il giudizio non va applicato."""
+    m = re.search(r"([\wÀ-ÿ' ]{3,60}),\s+non\s+((?:in |negli |nel |nella |nei |a |al |alla |per |di )?[\wÀ-ÿ' ]{3,40})", reason or "")
+    if not m:
+        return False
+    x = " ".join(m.group(1).split()[-2:]).lower()
+    y = " ".join(m.group(2).split()[:3]).lower()
+    low = (claim or "").lower()
+    return x in low and y not in low
