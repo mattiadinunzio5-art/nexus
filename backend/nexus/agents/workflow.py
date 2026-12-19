@@ -1669,6 +1669,7 @@ class Runner:
         claims = result.get("claims", [])
         translated = self.translate_english(claims)
         names = cp.fix_program_names(claims, evidence)
+        cp.apply_glossary(claims)  # dopo le correzioni dei nomi («Il The National Security Council» → «Il National Security Council»)
         excluded = gate.apply(result, evidence, self.run.question)
         self.step("reviewer", status="executed", executor="local", t0=t0, output={"excluded": excluded[:60]},
                   summary=f"Cancello finale: {len(result.get('claims', []))} affermazioni ritrovate nelle fonti, {len(excluded)} escluse"
