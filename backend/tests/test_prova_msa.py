@@ -612,3 +612,22 @@ def test_report_declares_country_and_firm_gaps_when_the_question_asks():
     assert "Le fonti raccolte non indicano importi di Offshore Procurement per Regno Unito." in gaps
     assert "Le fonti raccolte non nominano le singole imprese che ricevettero i contratti." in gaps
     assert _question_gaps(run, claims + [{"type": "missing", "text": "x"}]) == []
+
+
+def test_report_claims_drop_weak_interpretations_wrong_part_relations_and_fix_gnp():
+    from types import SimpleNamespace as N
+
+    from nexus.services.studio import _report_claims
+
+    d162 = ("During the second half of fiscal 1952 the U.S. placed over $600 million of off-shore procurement contracts in the NATO area. "
+            "Of the regular contracts, $450 million were placed in Europe during fiscal 1952.")
+    gnp = "Italy's Gross National Product would rise by about 1 per cent with $300 million of off-shore procurement."
+    ev = [{"id": "A1", "kind": "passage", "text": d162}, {"id": "B1", "kind": "passage", "text": gnp}]
+    run = N(question=Q, evidence=ev)
+    claims = [{"type": "interpretation", "support": "weak", "evidence": ["A1"], "text": "Prima del 1952 le commesse erano regolate da accordi bilaterali."},
+              {"type": "documented_fact", "support": "strong", "evidence": ["A1"],
+               "text": "Oltre 600 milioni di dollari di contratti offshore; di questi, i contratti regolari in Europa furono 450 milioni."},
+              {"type": "documented_fact", "support": "strong", "evidence": ["B1"],
+               "text": "Con 300 milioni di dollari di offshore procurement il Prodotto Interno Lordo dell'Italia sarebbe cresciuto di circa l'1 per cento."}]
+    out = _report_claims(claims, run)
+    assert len(out) == 1 and "prodotto nazionale lordo (PNL)" in out[0]["text"]
