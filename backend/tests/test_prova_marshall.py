@@ -434,3 +434,16 @@ def test_gate_list_of_country_amounts_checked_row_by_row_and_short_title_countri
     c = {"type": "documented_fact", "evidence": ["E2"],
          "text": "La legge autorizza un importo non superiore a 275.000.000 di dollari per l'assistenza alla Grecia e alla Turchia."}
     assert gate.check(c, act, []) is None
+
+
+def test_gate_country_list_from_series_is_not_a_table_row_check():
+    """War Room Marshall 58 (27/12): il PIL pro capite per paese dalle serie veniva escluso dalla regola delle righe di
+    tabella, e la sigla PIL non si ritrovava perché le serie non contavano."""
+    from nexus.agents import gate
+
+    ev = {f"E{i}": {"id": f"E{i}", "kind": "series", "label": f"Serie: GDP per capita — {c}",
+                    "text": f"GDP per capita — {c} [international-$ in 2011 prices, freq. A]: 1947: {a}, 1952: {b}"}
+          for i, (c, a, b) in enumerate((("Italy", 4498, 6371), ("France", 6596, 8869), ("Germany", 3883, 7257)), start=1)}
+    c = {"type": "interpretation", "evidence": ["E1", "E2", "E3"],
+         "text": "Tra il 1947 e il 1952 il PIL pro capite variò così: Italia da 4.498 a 6.371, Francia da 6.596 a 8.869, Germania da 3.883 a 7.257."}
+    assert gate.check(c, ev, []) is None
