@@ -1,3 +1,4 @@
+import { FeedbackAdmin } from './Feedback';
 import { useState } from 'react';
 import { api } from '../api/client';
 import { Badge } from '../components/ui/Badge';
@@ -180,6 +181,7 @@ export function AdminPage() {
           </table>
         </div>
       )}
+      <div className="mt-6"><FeedbackAdmin /></div>
     </>
   );
 }

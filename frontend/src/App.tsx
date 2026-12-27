@@ -1,4 +1,5 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { FeedbackPage } from './pages/Feedback';
 import { AppShell } from './components/layout/AppShell';
 import { ActivityPage } from './pages/Activity';
 import { BibliographyPage } from './pages/Bibliography';
@@ -29,6 +30,9 @@ import { AuthProvider } from './state/Auth';
 import { AccountPage, AdminPage } from './pages/Account';
 
 export function App() {
+  // Modulo di feedback: pagina pubblica, fuori dall'accesso (chi riceve un rapporto per email non ha un account).
+  const { pathname } = useLocation();
+  if (pathname === '/feedback' || pathname.startsWith('/feedback/')) return <FeedbackPage />;
   return (
     <AuthProvider>
     <AppStateProvider>
