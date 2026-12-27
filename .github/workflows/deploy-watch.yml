@@ -1,0 +1,89 @@
+# Controlla che ogni versione pubblicata su main arrivi davvero online su Render.
+# Render ogni tanto fallisce il deploy per motivi suoi (infrastruttura) e il server resta sulla versione vecchia
+# senza che nessuno se ne accorga. Qui, dopo ogni push su main:
+#   1. si aspetta che /api/health risponda con il commit appena pubblicato (fino a 25 minuti);
+#   2. se non succede e c'è il segreto RENDER_DEPLOY_HOOK (Render → Settings → Deploy Hook), si rilancia il deploy
+#      una volta e si aspetta di nuovo;
+#   3. se ancora non è online, si apre una issue «Deploy non arrivato online» (GitHub la manda per email).
+# Quando un deploy successivo arriva online, le issue aperte da questo controllo si chiudono da sole.
+name: Controllo deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: deploy-watch
+  cancel-in-progress: true
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      HEALTH: https://nexus-api-7w2q.onrender.com/api/health
+      SHA: ${{ github.sha }}
+      RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+    steps:
+      - name: Attesa della nuova versione online
+        id: wait
+        run: |
+          wait_online() {
+            # $1 = minuti massimi di attesa
+            local tries=$(( $1 * 2 ))
+            for i in $(seq 1 "$tries"); do
+              live=$(curl -fsS -m 60 "$HEALTH" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("commit",""))' 2>/dev/null || true)
+              echo "online: ${live:-nessuna risposta}  atteso: ${SHA:0:12}"
+              if [ -n "$live" ] && [ "${SHA#"$live"}" != "$SHA" ]; then return 0; fi
+              sleep 30
+            done
+            return 1
+          }
+          if wait_online 25; then echo "ok=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ -n "$RENDER_DEPLOY_HOOK" ]; then
+            echo "Deploy non arrivato: lo rilancio una volta con il Deploy Hook"
+            curl -fsS -m 60 -X POST "$RENDER_DEPLOY_HOOK" > /dev/null || true
+            echo "retried=1" >> "$GITHUB_OUTPUT"
+            if wait_online 25; then echo "ok=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          fi
+          echo "ok=0" >> "$GITHUB_OUTPUT"
+
+      - name: Issue se il deploy non è arrivato
+        if: steps.wait.outputs.ok != '1'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const sha = process.env.SHA.slice(0, 7);
+            const retried = '${{ steps.wait.outputs.retried }}' === '1';
+            const body = [
+              `La versione \`${sha}\` è su main ma dopo ${retried ? '50' : '25'} minuti il server su Render non la mostra ancora (/api/health).`,
+              retried ? 'Il deploy è già stato rilanciato una volta in automatico, senza risultato.'
+                      : 'Per il rilancio automatico serve il segreto RENDER_DEPLOY_HOOK nel repository (Render → Settings → Deploy Hook).',
+              '',
+              'Cosa fare: Render → servizio nexus-api → «Manual Deploy» → «Deploy latest commit».',
+              '',
+              `Esecuzione: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            ].join('\n');
+            await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo,
+              title: `Deploy non arrivato online (${sha})`, body, labels: ['deploy'] }).catch(async () =>
+              github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo,
+                title: `Deploy non arrivato online (${sha})`, body }));
+            core.setFailed(`Deploy ${sha} non online`);
+
+      - name: Chiusura delle vecchie segnalazioni
+        if: steps.wait.outputs.ok == '1'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issues = await github.paginate(github.rest.issues.listForRepo,
+              { owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100 });
+            for (const i of issues.filter(i => !i.pull_request && i.title.startsWith('Deploy non arrivato online'))) {
+              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: i.number,
+                body: `Risolto: la versione \`${process.env.SHA.slice(0, 7)}\` è online.` });
+              await github.rest.issues.update({ owner: context.repo.owner, repo: context.repo.repo, issue_number: i.number, state: 'closed' });
+            }

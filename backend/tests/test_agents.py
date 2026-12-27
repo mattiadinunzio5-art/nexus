@@ -274,3 +274,30 @@ def test_italian_question_matches_english_series_names(client):
     run = _run(client, "Come cambiò l'inflazione in Italia negli anni Settanta?")
     labels = [e["label"] for e in run["evidence"] if e["kind"] == "series"]
     assert labels == ["Serie: Inflation, consumer prices (annual %) — Italy"]
+
+
+def test_project_run_sees_documents_uploaded_into_the_project(client, db):
+    """I documenti caricati dentro un progetto (senza collegamento esplicito) entrano nelle evidenze della War Room
+    anche quando il progetto ha altri elementi collegati: nella prova Marshall del 26/12 la ricerca vedeva solo il
+    rapporto collegato dalla Biblioteca e perdeva i documenti caricati nel progetto."""
+    pid = client.post("/api/projects", json={"title": "Prova copertura"}).json()["id"]
+    linked = upload(client, "crs.txt", "Il Piano Marshall distribuì 13 miliardi di dollari tra il 1948 e il 1952.".encode()).json()["id"]
+    assert client.post(f"/api/projects/{pid}/items", json={"item_type": "document", "item_id": linked}).status_code == 201
+    up = upload(client, "harvard.txt", ("Il 5 giugno 1947 Marshall propose un programma di aiuti all'Europa, "
+                                        "a condizione che i paesi europei si accordassero sui loro bisogni.").encode(),
+                project_id=str(pid))
+    assert up.status_code in (200, 201), up.text
+    doc_id = up.json()["id"]
+    # Come i documenti caricati prima dei collegamenti (prova Marshall): nel progetto, ma senza riga di collegamento.
+    from sqlalchemy import delete
+
+    from nexus.models import ProjectItem
+
+    db.execute(delete(ProjectItem).where(ProjectItem.item_type == "document", ProjectItem.item_id == doc_id))
+    db.commit()
+    other = upload(client, "altro.txt", "Marshall propose nel 1947 un'altra cosa, in un documento fuori dal progetto.".encode()).json()["id"]
+    r = client.post("/api/research/runs", json={"question": "Che cosa propose Marshall il 5 giugno 1947?", "project_id": pid})
+    assert r.status_code == 202, r.text
+    run = client.get(f"/api/research/runs/{r.json()['id']}").json()
+    docs = {e["ref"].get("document_id") for e in run["evidence"] if e["kind"] == "passage"}
+    assert doc_id in docs and linked in docs and other not in docs

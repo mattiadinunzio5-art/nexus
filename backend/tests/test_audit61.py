@@ -635,3 +635,9 @@ def test_final_round_checks():
     cl = [{"type": "interpretation", "text": "Non si riscontrano dati mancanti di rilievo."}]
     assert missing_from_frequency(cl, s, "Che cosa manca per ricostruire la crisi?") == 1
     assert len(cl) == 1 and cl[0]["type"] == "missing" and "mensili" in cl[0]["text"]
+    # Su più anni (prova Marshall, 26/12) la lacuna dei dati giornalieri sarebbe fuori tema.
+    s2 = [{"id": "E9", "kind": "series", "label": "PIL pro capite Italia",
+           "stats": {"window": {"values": [["1947-01-01", 1], ["1948-01-01", 2], ["1949-01-01", 3], ["1950-01-01", 4]]}}}]
+    cl2 = []
+    assert missing_from_frequency(cl2, s2, "Come variò il PIL pro capite tra il 1947 e il 1952? Che cosa manca?") == 0
+    assert cl2 == []

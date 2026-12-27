@@ -479,6 +479,12 @@ def missing_from_frequency(claims: list[dict], evidence: list[dict], question: s
     da soli: le serie sono mensili o annuali, quindi i movimenti giorno per giorno non si ricostruiscono."""
     if not re.search(r"manca|mancano|lacun|non (?:si )?sa", question or "", re.I):
         return 0
+    years = [int(y) for y in re.findall(r"\b(1[6-9]\d\d|20\d\d)\b", question or "")]
+    if (years and max(years) - min(years) >= 2
+            and not re.search(r"giorn|settiman|\bmes[ei]\b|mensil|daily|weekly|monthly|crollo|panico|shock", question or "", re.I)):
+        # Una domanda su più anni (il PIL pro capite tra il 1947 e il 1952) non chiede movimenti giorno per giorno:
+        # la lacuna «mancano dati giornalieri» sarebbe fuori tema (prova Marshall, 26/12).
+        return 0
     claims[:] = [c for c in claims if not re.search(r"non (?:si riscontrano|risultano|emergono) (?:dati mancanti|lacune)", c.get("text", ""), re.I)]
     if sum(c.get("type") == "missing" for c in claims) >= 2:
         return 0
@@ -1183,6 +1189,13 @@ class Runner:
         rows = self.db.execute(select(ProjectItem.item_type, ProjectItem.item_id).where(ProjectItem.project_id == self.run.project_id)).all()
         scope = {t: {i for tt, i in rows if tt == t} for t in ("document", "event", "series")}
         owners = set(library.visible_owner_ids(self.db, self.user)) | {self.user.id}
+        # Anche i documenti caricati dentro il progetto (Document.project_id), come negli elenchi «solo progetto»: nella
+        # prova Marshall del 26/12 la War Room vedeva solo il rapporto CRS collegato dalla Biblioteca e perdeva il discorso
+        # di Harvard, la legge del 1948 e il rapporto della commissione, caricati nel progetto.
+        from ..models import Document
+
+        scope["document"] |= set(self.db.scalars(select(Document.id).where(Document.project_id == self.run.project_id,
+                                                                          Document.owner_id.in_(owners))))
         scope["event"] = set(self.db.scalars(select(HistoricalEvent.id).where(HistoricalEvent.id.in_(scope["event"] or {-1}), HistoricalEvent.owner_id.in_(owners))))
         scope["series"] = set(self.db.scalars(select(Series.id).where(Series.id.in_(scope["series"] or {-1}), Series.owner_id.in_(owners))))
         return scope

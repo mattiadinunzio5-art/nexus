@@ -89,6 +89,11 @@ IT_EN: dict[str, list[str]] = {
     "condizioni": ["conditions", "obligations"], "obblighi": ["obligations", "undertakings"], "stanziamenti": ["appropriations", "allocations"],
     "contributo": ["contribution", "grant"], "dotazione": ["endowment", "allocation", "appropriations"], "giovani": ["young people", "youth"],
     "donne": ["women"], "migranti": ["migrants", "migrant workers"], "cambio": ["exchange rate"], "sospensione": ["suspension"],
+    # Paesi e parole delle tabelle per paese (prova Marshall, 27/12: «Germania occidentale» → «West Germany»).
+    "occidentale": ["west", "western"], "orientale": ["east", "eastern"], "regno unito": ["united kingdom"],
+    "belgio": ["belgium"], "lussemburgo": ["luxembourg"], "danimarca": ["denmark"], "norvegia": ["norway"],
+    "svezia": ["sweden"], "austria": ["austria"], "turchia": ["turkey"], "portogallo": ["portugal"], "irlanda": ["ireland"],
+    "islanda": ["iceland"], "piano": ["plan"], "totale": ["total"], "ricevette": ["received"], "ricevettero": ["received"],
 }
 
 # Termini collegati nella stessa lingua: una domanda sui «destinatari» deve trovare anche i passaggi che elencano

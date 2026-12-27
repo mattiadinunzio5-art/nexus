@@ -222,6 +222,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
+export type FeedbackInput = {
+  name: string; email: string; role: 'docente' | 'ricercatore' | 'dottorando' | 'studente' | 'altro'; affiliation: string;
+  subject: string; tried: string; helped: string; wrong: string; missing: string; use_again: 'si' | 'forse' | 'no' | '';
+  value: string; usefulness: number | null; accuracy: number | null; contact_ok: boolean; lang: 'it' | 'en'; source: string;
+  website: string;
+};
+export type FeedbackItem = Omit<FeedbackInput, 'website'> & { id: number; created_at: string };
+
 const json = (method: string, data?: unknown): RequestInit => ({
   method,
   body: data === undefined ? undefined : JSON.stringify(data),
@@ -242,6 +250,8 @@ export const api = {
   removeProjectItem: (id: number, item_type: ProjectItemType, item_id: number) => request<void>(`/projects/${id}/items/${item_type}/${item_id}`, { method: 'DELETE' }),
   linkedProjects: (item_type: ProjectItemType, item_id: number) => request<number[]>(`/projects/linked/${item_type}/${item_id}`),
   health: () => request<{ status: 'ok'; version: string }>('/health'),
+  sendFeedback: (data: FeedbackInput) => request<{ ok: boolean; id?: number }>('/feedback', json('POST', data)),
+  feedbackList: () => request<FeedbackItem[]>('/feedback'),
   systemStatus: () => request<SystemStatus>('/system/status'),
 
   modules: () => request<Module[]>('/modules'),

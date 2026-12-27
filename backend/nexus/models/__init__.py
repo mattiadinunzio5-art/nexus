@@ -8,6 +8,7 @@ from .discovery import DiscoveryAnalysis, DiscoveryAnomaly, DiscoveryConnection,
 from .filesafety import DeletedDocument, SystemCheck
 from .finance import Credential, Observation, Series
 from .document import Document, DocumentChunk
+from .feedback import Feedback
 from .graph import Entity, Relation
 from .lab import SimulationRun
 from .history import EventSource, HistoricalEvent, KnowledgeItem
@@ -47,6 +48,7 @@ __all__ = [
     "Series",
     "Document",
     "DocumentChunk",
+    "Feedback",
     "Entity",
     "EventSource",
     "HistoricalEvent",

@@ -147,13 +147,67 @@ MAX_ROW_SCAN = 300  # passaggi letti al massimo per cercare righe di tabella
 _ROW = re.compile(r"([A-ZÀ-Ý][\w'’.*-]*(?:\s+(?:[a-zà-ÿ'’]{1,4}\s+)?[A-ZÀ-Ýa-zà-ÿ][\w'’.*-]*){0,3})\*?((?:\s+[-–]?\d[\d.,]*%?){2,12})")
 
 
+# Righe con una sola cifra («Italy 1,508.8»): valgono solo in una tabella, cioè con una didascalia o tante righe così.
+_ROW1 = re.compile(r"(?<![\w.,])([A-ZÀ-Ý][\w'’.*/-]*(?:\s+(?:[a-zà-ÿ'’]{1,4}\s+)?[A-ZÀ-Ý][\w'’.*/-]*){0,3})\*?\s+([-–]?\d[\d.,]*%?)(?![\d\w])")
+_CAPTION = re.compile(r"\b(?:Table|Tabella|Tab\.)\s+\d+[.:]\s+", re.I)
+
+
 def _row_lines(text: str) -> list[str]:
-    """Righe di tabella: un'etichetta seguita da almeno due numeri (es. «Italia* 594 405 205 1 204»).
+    """Righe di tabella: un'etichetta seguita da almeno due numeri (es. «Italia* 594 405 205 1 204»), oppure da un solo
+    numero quando il testo è una tabella («Table 2. … Austria 677.8 … Italy 1,508.8»: prova Marshall, 27/12).
 
     Nei segmenti le righe sono unite da spazi: le righe si riconoscono dal modello «nome + numeri», non dagli a capo."""
     out = [ln for ln in (text or "").splitlines() if len(_NUMTOK.findall(ln)) >= 2 and len(ln) <= 240]
     out += [m.group(0).strip() for m in _ROW.finditer(text or "")]
+    singles = [m.group(0).strip() for m in _ROW1.finditer(text or "")]
+    if len(singles) >= 4 and (_CAPTION.search(text or "") or len(singles) >= 8):
+        out += singles
     return list(dict.fromkeys(out))
+
+
+def table_row_claims(query: str, passages: list[Passage], max_claims: int = 3) -> list[dict]:
+    """Affermazioni dalle righe di tabella che nominano un concetto della domanda, con la didascalia della tabella
+    («Table 2. European Recovery Program Recipients … (in current $ millions): Italy 1,508.8»). Le frasi estratte non le
+    trovano: una tabella non ha frasi, e la riga da sola non nomina il tema (che sta nella didascalia o nel titolo)."""
+    from ..research.answer import concepts, coverage, support_level
+    from ..research.text import stem, terms
+
+    cs = concepts(query)
+    n = len(cs)
+    if not n:
+        return []
+    need = 0.5 if n <= 1 else max(0.5, 2 / n)
+    out, seen = [], set()
+    for p in passages:
+        text = p.text or ""
+        cap = _CAPTION.search(text)
+        if cap is None:
+            continue
+        # La didascalia: dal «Table N.» fino alla parentesi con l'unità («(in current $ millions)»), se c'è, altrimenti
+        # fino alla prima riga della tabella. Le date della didascalia («April 3, 1948») non sono righe.
+        close = text.find(")", cap.start(), cap.start() + 260)
+        rows_all = [(text.find(r, cap.start()), r) for r in _row_lines(text[cap.start():]) if not _CAPTION.match(r)]
+        if close > 0:
+            end = close + 1
+        else:
+            end = min((x for x, _ in rows_all if x > cap.end()), default=cap.start() + 200)
+        rows = [r for x, r in rows_all if x >= end]
+        caption = re.sub(r"\s+", " ", text[cap.start():end]).strip()[:240]
+        for r in rows:
+            words = {stem(w) for w in terms(r)}
+            if not any(f in words or any(w.startswith(f) for w in words if len(f) >= 5) for _, fs in cs for f in fs):
+                continue  # la riga non nomina niente della domanda
+            claim = f"{caption.rstrip(' :.')}: {r}"
+            cov = coverage(query, f"{claim} {p.document_title}")
+            if cov < need or claim.lower() in seen:
+                continue
+            seen.add(claim.lower())
+            out.append({"type": "documented_fact", "text": claim, "support": support_level(cov), "coverage": round(cov, 2),
+                        "evidence": [p.chunk_id], "citations": [citation_of(p)],
+                        "note": "Riga di tabella con la sua didascalia: valore come scritto nel documento."})
+            if len(out) >= max_claims:
+                return out
+    return out
 
 
 def expand_rows(db: Session, user: User, q: str, passages: list[Passage], document_ids: list[int] | None = None,
@@ -257,9 +311,27 @@ def series_context(db: Session, user: User, project_id: int, question: str, max_
     from ..models import Series
     from . import project_scope
 
+    from ..research.answer import concepts
+    from ..research.text import stem, terms
+
     window = question_window(question)
+    # Solo le serie di cui la domanda parla («PIL», «prezzi», «Italia»…): alla domanda «Quanto ricevette l'Italia dal
+    # Piano Marshall?» le serie del PIL pro capite del progetto, dall'anno 1 al 2022, non rispondono (prova del 27/12).
+    forms = {f for _, fs in concepts(question) for f in fs if len(f) >= 3}
+    _CONTEXT = {"gdp", "pil", "price", "prezz", "inflation", "inflazion", "rate", "tass", "unemploy", "disoccup",
+                "population", "popolazion", "export", "import", "debt", "debit", "wage", "salar", "production", "produzion"}
+
+    def about(series) -> bool:
+        words = {stem(w) for w in terms(f"{series.name} {series.category or ''} {series.unit or ''}")} | set(terms(series.name))
+        hit = {f for f in forms if f in words or any(w.startswith(f) for w in words if len(f) >= 4)}
+        # Un paese in comune non basta (la serie del PIL dell'Italia non dice quanto l'Italia ricevette): serve il
+        # fenomeno misurato, oppure una finestra di anni nella domanda insieme al paese.
+        return bool(hit & _CONTEXT or any(f.startswith(tuple(_CONTEXT)) for f in hit) or (window and hit))
+
     out = []
     for s in db.scalars(select(Series).where(project_scope.scope_filter(db, user, Series, "series", project_id)).limit(max_series)):
+        if not about(s):
+            continue
         vals = [(o.date, o.value) for o in s.observations if o.value is not None
                 and (window is None or (o.date[:4].isdigit() and window[0] <= int(o.date[:4]) <= window[1]))]
         if not vals:
@@ -321,7 +393,11 @@ def ask(db: Session, user: User, settings: Settings, question: str, document_ids
     if not use_ai or fallback:
         passages, _ = retrieve(db, user, settings, question, "hybrid", limit, document_ids)
         passages = expand_rows(db, user, question, expand_tables(db, user, passages), document_ids)
-    claims = [Claim(**c) for c in extract_claims(question, passages)]
+    rows = table_row_claims(question, passages)
+    found = extract_claims(question, passages)
+    if rows:  # una riga di tabella risponde: le frasi «non trovato» non servono più
+        found = rows + [c for c in found if c["type"] != "missing"]
+    claims = [Claim(**c) for c in found][:6]
     if series_ctx:  # dati delle serie del progetto: valori calcolati da NEXUS, non frasi di un documento
         claims = [c for c in claims if c.type != "missing"] + [
             Claim(type="documented_fact", text=x["text"], support="strong", coverage=1.0, evidence=[], citations=[x["label"]],

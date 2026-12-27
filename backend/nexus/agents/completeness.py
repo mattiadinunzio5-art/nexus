@@ -899,6 +899,32 @@ def _amount_near_country(text: str, rx: str, money) -> bool:
     return False
 
 
+_LIST_COUNTRY = [("Austria", r"\bAustria"), ("Irlanda", r"Irlanda|Ireland"), ("Islanda", r"Islanda|Iceland"),
+                 ("Portogallo", r"Portogallo|Portugal"), ("Svezia", r"Svezia|Sweden"), ("Lussemburgo", r"Lussemburgo|Luxembourg"),
+                 ("Trieste", r"Trieste"), ("Svizzera", r"Svizzera|Switzerland")]
+_UNIT_ANY = re.compile(r"\$|dollar|milion|miliard|million|billion", re.I)
+
+
+def _listed_amount(text: str, rx: str) -> bool:
+    """Un elenco o una tabella di importi per paese («Austria 677,8; Belgio-Lussemburgo 559,3; Danimarca 273,0…» in
+    milioni di dollari; «Denmark ..... 273.0»): il paese seguito, entro pochi caratteri, da una cifra, in un testo che
+    dice l'unità di misura. Nella prova Marshall (26/12) i paesi di un elenco così risultavano «senza importi»."""
+    if not _UNIT_ANY.search(text or ""):
+        return False
+
+    def followed(r: str) -> bool:
+        for m in re.finditer(r, text or "", re.I):
+            tail = text[m.end():m.end() + 40]
+            if (re.match(r"[\w\-’'. ]{0,30}?[\s:.\-–(]\s*\$?\s?\d[\d.,]*", tail)
+                    and not re.search(r"next largest|successiv|subito dopo", tail, re.I)):
+                return True
+        return False
+
+    # Solo un elenco vero: almeno tre paesi, ciascuno con la sua cifra. Una frase con un solo paese e un importo
+    # («$150 million for U.K. to cover the contingency») la giudicano le regole sulle proposizioni.
+    return followed(rx) and sum(followed(r) for _, r in _Q_COUNTRY + _LIST_COUNTRY) >= 3
+
+
 def add_country_gaps(claims: list[dict], evidence: list[dict], question: str) -> int:
     """La domanda chiede importi per paese e che cosa le fonti non permettono di stabilire: per ogni paese della domanda
     senza un importo né nelle affermazioni né in una frase delle fonti sul tema, si aggiunge il dato mancante. Nella prova
@@ -909,6 +935,7 @@ def add_country_gaps(claims: list[dict], evidence: list[dict], question: str) ->
     phrases = key_phrases(question, evidence)
     topic = next((ph for ph in _PHRASE.findall(question or "") if not _NOT_TOPIC.match(ph) and _PROGRAM.search(ph)), "")
     money = re.compile(r"\$\s?\d|\d[\d.,\s]*\s?(?:million|billion|milion|miliard)", re.I)
+    ev_by = {e.get("id"): e for e in evidence}
     added = 0
     for name, rx in asked:
         # Un importo DEL paese sul tema: paese, cifra e tema nella stessa proposizione («$150 million for U.K. to cover the
@@ -918,6 +945,15 @@ def add_country_gaps(claims: list[dict], evidence: list[dict], question: str) ->
             continue
         if any(c.get("type") == "missing" and re.search(rx, c.get("text", ""), re.I) for c in claims):
             continue
+        if any(c.get("type") in _FACT_TYPES + ("to_verify",) and _listed_amount(c.get("text", ""), rx)
+               and (not phrases or any(_has(f, c.get("text", "") + " " + " ".join(
+                   str(ev_by.get(i, {}).get("text", "")) + " " + str(ev_by.get(i, {}).get("doc_title") or "")
+                   for i in c.get("evidence", []))) for f in phrases))
+               for c in claims):
+            continue  # un elenco di importi per paese (sul tema, o tratto da una fonte sul tema) lo comprende
+        if phrases and any(_listed_amount(e.get("text", ""), rx) for e in evidence
+                           if e.get("kind") == "passage" and any(_has(f, e.get("text", "") + " " + str(e.get("doc_title") or "")) for f in phrases)):
+            continue  # una tabella di importi per paese in un documento sul tema
         if phrases and any(_country_amount(cl, rx, money, phrases)
                            for e in evidence if e.get("kind") == "passage" for s in key_sentences(e.get("text", ""), phrases)
                            for cl in _clauses(s)):
