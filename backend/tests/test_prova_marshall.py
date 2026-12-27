@@ -410,3 +410,27 @@ def test_to_verify_claim_merging_two_documented_facts_is_a_duplicate():
     claims = [{"type": "documented_fact", "text": a}, {"type": "documented_fact", "text": b}, {"type": "to_verify", "text": merged}]
     one_class(claims)
     assert [c["type"] for c in claims] == ["documented_fact", "documented_fact"]
+
+
+def test_gate_list_of_country_amounts_checked_row_by_row_and_short_title_countries():
+    """Prova Marshall del 27/12: un elenco di importi per paese da una tabella si controlla paese per paese, e i paesi del
+    titolo breve di una legge («Greek-Turkish Assistance Act of 1948») valgono per le sue cifre."""
+    from nexus.agents import gate
+
+    table = ("Austria 676.8 Belgium-Luxembourg 555.5 Denmark 271.4 France 2,706.3 Germany (Federal Republic) 1,389.0 "
+             "Greece 693.9 Iceland 29.2 Ireland 146.2 Italy 1,471.0 Norway 253.5 Portugal 50.5 Sweden 107.1 Turkey 222.5")
+    ev = {"E1": {"id": "E1", "kind": "passage", "text": "Cumulative allotments by country (millions of dollars). " + table}}
+    ok = {"type": "documented_fact", "evidence": ["E1"],
+          "text": "Stanziamenti per paese: Austria 676,8 milioni, Danimarca 271,4 milioni, Francia 2.706,3 milioni, Italia 1.471,0 milioni."}
+    assert gate.check(ok, ev, []) is None
+    spaced = dict(ok, text="Stanziamenti per paese: Austria 676,8; Danimarca 271,4; Francia 2\u202f706,3; Italia 1 471,0 (milioni di dollari).")
+    assert gate.check(spaced, ev, []) is None
+    wrong = dict(ok, text="Stanziamenti per paese: Austria 676,8 milioni, Danimarca 271,4 milioni, Francia 2.706,3 milioni, Italia 1.389,0 milioni.")
+    assert gate.check(wrong, ev, []) is not None  # la cifra della Germania attribuita all'Italia
+    act = {"E2": {"id": "E2", "kind": "passage", "text": (
+        "Sec. 301. This title may be cited as the “Greek-Turkish Assistance Act of 1948”. Sec. 302. In addition to the amounts "
+        "authorized to be appropriated under the Act of May 22, 1947, there is hereby authorized to be appropriated not to "
+        "exceed $275,000,000 for the purposes of that Act.")}}
+    c = {"type": "documented_fact", "evidence": ["E2"],
+         "text": "La legge autorizza un importo non superiore a 275.000.000 di dollari per l'assistenza alla Grecia e alla Turchia."}
+    assert gate.check(c, act, []) is None
