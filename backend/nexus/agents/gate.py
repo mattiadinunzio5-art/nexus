@@ -174,7 +174,10 @@ def check(claim: dict, evidence: dict[str, dict], forms: list[set[str]]) -> str 
     """None se l'affermazione si ritrova in una finestra di una fonte citata; altrimenti il motivo."""
     text = claim.get("text", "")
     cited_texts = [evidence[i].get("text", "") for i in claim.get("evidence", []) if i in evidence]
-    pairs = _list_pairs(text)
+    on_series = any(evidence[i].get("kind") == "series" for i in claim.get("evidence", []) if i in evidence)
+    # Gli elenchi per paese delle serie («l'Italia passò da 4.498 a 6.371…») hanno il loro controllo delle cifre: la
+    # regola delle righe di tabella vale per le fonti testuali (War Room Marshall 58, 27/12).
+    pairs = [] if on_series else _list_pairs(text)
     if pairs:
         # Un elenco di importi per paese preso da una tabella: ogni paese deve avere la sua cifra nella riga della fonte
         # (prova Marshall, 27/12: tabella della MSA per paese). La finestra della tabella intera conterrebbe tutte le
@@ -204,7 +207,8 @@ def check(claim: dict, evidence: dict[str, dict], forms: list[set[str]]) -> str 
         windows = [(e.get("text", ""), e.get("text", "")) for e in cited]  # senza cifre: basta la fonte intera
     # La data del documento: il titolo o la riga d'intestazione («Washington, November 25, 1953»), non una frase qualsiasi.
     heads = [str(e.get("doc_title") or "") + " " + (m.group(0) if (m := _DATELINE.match(e.get("text", ""))) else "") for e in cited]
-    full = [e.get("text", "") + " " + str(e.get("doc_title") or "") for e in cited]  # le sigle valgono in tutto il documento
+    # Le sigle valgono in tutto il documento, e nelle serie citate («PIL» per «GDP per capita»).
+    full = [e.get("text", "") + " " + str(e.get("doc_title") or "") for e in cited] + [str(e.get("label") or "") + " " + e.get("text", "")[:300] for e in series]
     best = None
     for w, core in windows:
         nums = _numbers(w)
