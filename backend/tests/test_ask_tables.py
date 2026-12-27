@@ -58,3 +58,19 @@ def test_project_series_only_when_the_question_is_about_them(client):
     t = series_context(db, user, pid, "Come variò il PIL pro capite dell'Italia tra il 1947 e il 1952?")
     assert t and "4,498" in t[0]["text"].replace(".", ",") or "4498" in t[0]["text"]
     db.close()
+
+
+def test_ask_prefers_the_table_over_notes_that_repeat_the_title(client, monkeypatch):
+    """Nel rapporto CRS le note e la bibliografia ripetono «Marshall Plan» con anni e pagine: la ricerca delle righe di
+    tabella sceglieva quelle e il limite dei passaggi letti tagliava fuori la tabella 2 (prova Marshall in produzione, 27/12)."""
+    from nexus.services import research
+
+    monkeypatch.setattr(research, "MAX_ROW_SCAN", 5)  # come in produzione: più passaggi del limite, tabella in fondo
+    notes = "\n\n".join(
+        f"{n} The Marshall Plan: a Handbook of the Economic Cooperation Administration. Washington, ECA, 1950, p. {n * 7}. "
+        f"See also Marshall Plan Commemorative Section, 1997, Vol {n}, Number 3. " * 3 for n in range(1, 41))
+    d = client.post("/api/documents", files={"file": ("crs.txt", (notes + "\n\n" + CRS).encode())},
+                    data={"title": TITLE, "category": "source_material"}).json()
+    r = client.post("/api/research/ask", json={"question": "Quanto ricevette l'Italia dal Piano Marshall?", "document_ids": [d["id"]]},
+                    headers={"X-Nexus-Client": "web"}).json()
+    assert r["claims"][0]["text"].endswith("Italy 1,508.8"), [c["text"][:80] for c in r["claims"]]

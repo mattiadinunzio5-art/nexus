@@ -24,6 +24,12 @@ _COUNTRIES = [
     (r"\bDanimarca\b|danes", r"\bDen(?:mark|ish)"), (r"\bNorvegia\b|norveges", r"\bNorw"), (r"\bPortogallo\b|portoghes", r"\bPortug"),
     (r"\bIndocina\b", r"Indo-?China"), (r"\bJugoslavia\b", r"Yugoslav"), (r"\bIran\b", r"\bIran"), (r"\bGiappone\b", r"\bJapan"),
 ]
+# Paesi in più per gli elenchi delle tabelle (non servono alle altre regole del cancello).
+_COUNTRIES_EXTRA = [
+    (r"\bAustria\b", r"\bAustria\b"), (r"\bIrlanda\b", r"\bIreland\b"), (r"\bIslanda\b", r"\bIceland\b"),
+    (r"\bSvezia\b", r"\bSweden\b"), (r"\bIndonesia\b", r"\bIndonesia\b"), (r"\bTrieste\b", r"\bTrieste\b"),
+    (r"\bSvizzera\b", r"\bSwitzerland\b"),
+]
 _ACR_MAP = {"CED": ["EDC", "European Defen"], "USA": ["U.S.", "United States", "US"], "NATO": ["NATO", "North Atlantic"],
             "PIL": ["GDP", "GNP", "gross national", "gross domestic"], "ONU": ["UN", "United Nations"], "UEP": ["EPU"], "CECA": ["ECSC", "Coal and Steel"],
             "OECE": ["OEEC"], "FY": ["FY", "fiscal"], "MDAP": ["MDAP", "Mutual Defense Assistance"],
@@ -126,9 +132,57 @@ def _english(text: str) -> bool:
     return len(words) >= 5 and en >= 3 and en > 2 * it
 
 
+_PAIR_IT = re.compile(r"([A-Za-zÀ-ù][\w\-’'. ()]{1,40}?)\s*[:]?\s*(\d[\d.,]*)\s*(?:milion|miliard)?", re.I)
+
+
+def _list_pairs(text: str) -> list[tuple[str, str, str]]:
+    """Le coppie paese-cifra di un elenco («Austria 676,8 milioni, Belgio-Lussemburgo 555,5 milioni, Danimarca 271,4…»):
+    (paese, espressione inglese del paese, cifra). Vuoto se i paesi con la loro cifra sono meno di tre."""
+    # Le migliaia separate da uno spazio, anche stretto («2 713,6», «2\u202f713,6»): una cifra sola.
+    text = re.sub(r"(?<=\d)[\u202f\u00a0 ](?=\d{3}(?!\d))", "", text or "")
+    out = []
+    for it, en in _COUNTRIES + _COUNTRIES_EXTRA:
+        for m in re.finditer(it, text, re.I):
+            tail = text[m.end():m.end() + 45]
+            n = re.match(r"[\w\-’'. ()]{0,35}?[\s:]\s*(\d[\d.,]*\d|\d)", tail)
+            if n:
+                out.append((m.group(0), en, n.group(1)))
+                break
+    return out if len(out) >= 3 else []
+
+
+def _pair_in(en: str, value: str, texts: list[str]) -> bool:
+    """Il paese (in inglese) seguito, entro pochi caratteri, dalla sua cifra in una delle fonti: una riga di tabella."""
+    vals = cp._claim_values(value)
+    if not vals:
+        return False
+    for t in texts:
+        for m in re.finditer(en, t, re.I):
+            near = _numbers(t[m.end():m.end() + 45])[:3]
+            if near and _value_ok(vals[0], near[:1]):
+                return True
+    return False
+
+
+def _short_title_countries(text: str) -> str:
+    """Il titolo breve di una legge nella stessa fonte («This title may be cited as the "Greek-Turkish Assistance Act of
+    1948"»): i paesi che nomina valgono per le cifre della legge (prova Marshall, 27/12)."""
+    return " ".join(m.group(1) for m in re.finditer(r"may be cited as (?:the )?[“\"']([^”\"']{3,120})[”\"']", text or "", re.I))
+
+
 def check(claim: dict, evidence: dict[str, dict], forms: list[set[str]]) -> str | None:
     """None se l'affermazione si ritrova in una finestra di una fonte citata; altrimenti il motivo."""
     text = claim.get("text", "")
+    cited_texts = [evidence[i].get("text", "") for i in claim.get("evidence", []) if i in evidence]
+    pairs = _list_pairs(text)
+    if pairs:
+        # Un elenco di importi per paese preso da una tabella: ogni paese deve avere la sua cifra nella riga della fonte
+        # (prova Marshall, 27/12: tabella della MSA per paese). La finestra della tabella intera conterrebbe tutte le
+        # cifre e tutti i paesi anche con le cifre scambiate tra un paese e l'altro.
+        bad = [f"{name} {v}" for name, en, v in pairs if not _pair_in(en, v, cited_texts)]
+        if not bad:
+            return None
+        return "nell'elenco per paese queste coppie non si ritrovano nella stessa riga della fonte: " + ", ".join(bad[:6])
     cited = [evidence[i] for i in claim.get("evidence", []) if i in evidence and evidence[i].get("kind") in ("passage", "event")]
     series = [evidence[i] for i in claim.get("evidence", []) if i in evidence and evidence[i].get("kind") == "series"]
     if series and not cited:
@@ -155,7 +209,8 @@ def check(claim: dict, evidence: dict[str, dict], forms: list[set[str]]) -> str 
     for w, core in windows:
         nums = _numbers(w)
         missing = [f"cifra {next(iter(v)):g}" for v in values if not _value_ok(v, nums)]
-        missing += [f"paese {name}" for name, rx in countries if not re.search(rx, w, re.I)]
+        titles = " ".join(_short_title_countries(e.get("text", "")) for e in cited)
+        missing += [f"paese {name}" for name, rx in countries if not re.search(rx, w, re.I) and not re.search(rx, titles, re.I)]
         # La data nella stessa frase della cifra: «il 27 luglio … NSC 5433/1» fondeva due frasi con date diverse.
         missing += [f"data {d[0]}/{d[1]}/{d[2]}" for d in dates
                     if not (_date_in(core, d) or any(_date_in(h, d) for h in heads) or _date_no_year(core, d, w + " " + " ".join(heads)))]

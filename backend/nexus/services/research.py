@@ -234,22 +234,42 @@ def expand_rows(db: Session, user: User, q: str, passages: list[Passage], docume
 
     # Il database filtra i passaggi che contengono almeno un concetto della domanda: in memoria arrivano solo id e testo
     # di pochi passaggi (sul server gratuito caricare migliaia di passaggi interi faceva cadere la ricerca).
+    # I concetti che stanno nel titolo del documento («Marshall Plan» nel rapporto CRS) sono in quasi ogni riga, note e
+    # bibliografia comprese: non distinguono la riga che risponde. Contano i concetti che il titolo non ha («Italia»).
+    titles = dict(db.execute(select(Document.id, Document.title).where(Document.id.in_(docs))).all())
+
+    def title_forms(doc_id: int) -> set[str]:
+        words = {stem(w) for w in terms(titles.get(doc_id) or "")} | set(terms(titles.get(doc_id) or ""))
+        return {f for f in forms if f in words or any(w.startswith(f) for w in words if len(f) >= 5)}
+
+    # Il filtro del database usa prima le parole distintive: con «marshall» e «plan» quasi tutti i passaggi dei
+    # documenti del progetto passavano il filtro, il limite di MAX_ROW_SCAN li tagliava e la tabella 2 restava fuori
+    # (prova Marshall in produzione, 27/12: circa 700 passaggi).
+    in_titles = set().union(*(title_forms(d) for d in docs)) if docs else set()
+    distinctive = [f for f in dict.fromkeys(forms) if f not in in_titles] or list(dict.fromkeys(forms))
     cand = db.execute(
-        select(DocumentChunk.id, DocumentChunk.text, DocumentChunk.ordinal)
+        select(DocumentChunk.id, DocumentChunk.text, DocumentChunk.ordinal, DocumentChunk.document_id)
         .where(DocumentChunk.document_id.in_(docs), DocumentChunk.owner_id.in_(owners),
-               or_(*[DocumentChunk.text.ilike(f"%{f}%") for f in list(dict.fromkeys(forms))[:12]]))
+               or_(*[DocumentChunk.text.ilike(f"%{f}%") for f in distinctive[:12]]))
+        .order_by(DocumentChunk.document_id, DocumentChunk.ordinal)
         .limit(MAX_ROW_SCAN)
     ).all()
+    tf_cache: dict[int, set[str]] = {}
     scored = []
-    for cid, ctext, ordinal in cand:
+    for cid, ctext, ordinal, doc_id in cand:
         if cid in have:
             continue
-        best = 0
+        if doc_id not in tf_cache:
+            tf_cache[doc_id] = title_forms(doc_id)
+        common = tf_cache[doc_id] if tf_cache[doc_id] != set(forms) else set()
+        best = 0.0
         for ln in _row_lines(ctext):
             words = {stem(w) for w in terms(ln)}
-            hit = sum(1 for f in set(forms) if f in words or any(w.startswith(f) for w in words if len(f) >= 5))
+            hit = sum(1 for f in set(forms) - common if f in words or any(w.startswith(f) for w in words if len(f) >= 5))
             best = max(best, hit)
         if best:
+            if _CAPTION.search(ctext):
+                best += 0.5  # una tabella con didascalia prima di una nota a piè di pagina con gli stessi termini
             scored.append((best, ordinal, cid))
     scored.sort(key=lambda x: (-x[0], x[1]))
     low = min((p.score for p in passages), default=0.0)
